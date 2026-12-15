@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- .NET Framework 4.8 ships with Windows 10, so the exe stays small and needs nothing installed. -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- x86 on purpose: most CCTV ActiveX plugins are 32-bit only, and the IE tab runs in-process.
+         WebView2 still runs its browser/renderer processes as 64-bit on 64-bit Windows. -->
+    <PlatformTarget>x86</PlatformTarget>
+    <AssemblyName>LeanBrowser</AssemblyName>
+    <RootNamespace>LeanBrowser.App</RootNamespace>
+    <Version>0.1.0</Version>
+    <Product>Lean Browser</Product>
+    <Company>StandingInRed Studios</Company>
+    <Description>Lean Browser - small Windows browser on the system WebView2 runtime</Description>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+    <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" />
+  </ItemGroup>
+</Project>
