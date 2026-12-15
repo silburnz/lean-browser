@@ -11,8 +11,18 @@ static class AppPaths
             return d;
         }
     }
-    public static string UserData => Path.Combine(Root, "WebView2");
+    public static string Cef => Path.Combine(Root, "Cef");
+    public static string Lists { get { var d = Path.Combine(Root, "lists"); Directory.CreateDirectory(d); return d; } }
     public static string SiteRules => Path.Combine(Root, "sites.txt");
     public static string Bookmarks => Path.Combine(Root, "bookmarks.txt");
-    public static string ReadText(string p) => File.Exists(p) ? File.ReadAllText(p) : "";
+    public static string History => Path.Combine(Root, "history.txt");
+    public static string Settings => Path.Combine(Root, "settings.txt");
+    public static string Session => Path.Combine(Root, "session.txt");
+    public static string Vpn => Path.Combine(Root, "vpn.txt");
+    public static string CrashLog => Path.Combine(Root, "crash.log");
+    public static string ReadText(string p) { try { return File.Exists(p) ? File.ReadAllText(p) : ""; } catch { return ""; } }
+    public static void WriteText(string p, string text)
+    {
+        try { var tmp = p + ".tmp"; File.WriteAllText(tmp, text); if (File.Exists(p)) File.Delete(p); File.Move(tmp, p); } catch { /* best effort */ }
+    }
 }

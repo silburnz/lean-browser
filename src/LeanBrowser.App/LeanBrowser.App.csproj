@@ -1,28 +1,39 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <!-- .NET Framework 4.8 ships with Windows 10, so the exe stays small and needs nothing installed. -->
+    <!-- .NET Framework 4.8 ships with Windows 10. -->
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- x86 on purpose: most CCTV ActiveX plugins are 32-bit only, and the IE tab runs in-process.
-         WebView2 still runs its browser/renderer processes as 64-bit on 64-bit Windows. -->
+    <!-- x86 on purpose: the Hikvision WebComponents ActiveX plugin is 32-bit and the IE tab hosts it in-process.
+         CEF ships an x86 build, so the Chromium tabs run 32-bit too. -->
     <PlatformTarget>x86</PlatformTarget>
+    <Platforms>x86</Platforms>
+    <RuntimeIdentifier>win-x86</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>Lean Browser</Product>
     <Company>StandingInRed Studios</Company>
-    <Description>Lean Browser - small Windows browser on the system WebView2 runtime</Description>
+    <Description>Lean Browser - small Windows browser on embedded Chromium (CEF)</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DebugType>none</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+    <PackageReference Include="CefSharp.WinForms" Version="158.0.70" />
     <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="inject/**/*.js;inject/**/*.css" />
+    <!-- App-local Visual C++ runtime (x86) needed by CefSharp's C++/CLI layer, from Microsoft's vc_redist.x86.exe (redistributable). -->
+    <None Include="native/*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -1,3 +1,5 @@
+using CefSharp;
+using CefSharp.WinForms;
 using Microsoft.Win32;
 
 namespace LeanBrowser.App;
@@ -7,17 +9,95 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        Application.ThreadException += (_, e) => AppState.LogCrash(e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { if (e.ExceptionObject is Exception ex) AppState.LogCrash(ex); };
         IeEmulation.Enable();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new MainForm(args.FirstOrDefault()));
+
+        try { CefSetup.Initialize(); }
+        catch (Exception ex)
+        {
+            AppState.LogCrash(ex);
+            MessageBox.Show("The browser engine could not start:\n\n" + ex.Message + "\n\nIf this mentions a missing DLL, install the Microsoft Visual C++ 2015-2022 Redistributable (x86).",
+                "Lean Browser", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        AdBlock.StartBackgroundUpdate();
+        JobAlertService.Start();
+
+        var startUrls = args.Where(a => !a.StartsWith("--")).ToList();
+        var first = new MainForm(isPrivate: args.Contains("--private"));
+        if (startUrls.Count > 0) foreach (var u in startUrls) first.OpenTab(u);
+        else first.RestoreSessionOrHome();
+        Application.Run(new MultiWindowContext(first));
+
+        AppState.SaveHistory();
+        JobAlertService.Stop();
+        Cef.Shutdown();
     }
 }
 
-/// <summary>
-/// Makes the legacy WebBrowser control (MSHTML / Trident) render as IE11 edge mode instead of IE7 for this exe.
-/// Per-user registry, no admin needed. ActiveX still follows the IE zone settings for the site.
-/// </summary>
+/// <summary>Keeps the app alive until the last browser window closes.</summary>
+sealed class MultiWindowContext : ApplicationContext
+{
+    public MultiWindowContext(MainForm first) { Track(first); first.Show(); LeanBrowser.App.MainForm.WindowCreated += (_, f) => Track(f); }
+    void Track(MainForm f) { f.FormClosed += (_, _) => { if (AppState.Windows.Count == 0) ExitThread(); }; }
+}
+
+static class CefSetup
+{
+    public static void Initialize()
+    {
+        var s = new CefSettings
+        {
+            RootCachePath = AppPaths.Cef,
+            CachePath = Path.Combine(AppPaths.Cef, "Default"),
+            LogSeverity = LogSeverity.Disable,
+            PersistSessionCookies = true,
+            AcceptLanguageList = "en-GB,en",
+        };
+        // No crash reporting: CEF only enables its crash reporter when crash_reporter.cfg ships next to the exe; we never ship one.
+        // No Google API keys are compiled into CEF builds, so sign-in, sync, Safe Browsing lookups and translate can't reach Google.
+        foreach (var a in new[]
+        {
+            "disable-background-networking", "disable-component-update", "disable-domain-reliability", "disable-sync",
+            "no-pings", "no-first-run", "no-default-browser-check", "disable-client-side-phishing-detection",
+            "disable-breakpad", "disable-crash-reporter", "disable-spell-checking", "safebrowsing-disable-auto-update",
+            "disable-default-apps", "disable-extensions",
+            // Keep timers running in background tabs so Auto Refresh / Job Alert don't slow down.
+            "disable-background-timer-throttling", "disable-renderer-backgrounding", "disable-backgrounding-occluded-windows",
+        }) s.CefCommandLineArgs[a] = "1";
+        s.CefCommandLineArgs["disable-features"] = "OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,Translate,AutofillServerCommunication," +
+            "CertificateTransparencyComponentUpdater,SafeBrowsingEnhancedProtection,SpellcheckService,IntensiveWakeUpThrottling,InterestFeedContentSuggestions,PrivacySandboxSettings4";
+        s.CefCommandLineArgs["autoplay-policy"] = "no-user-gesture-required";
+        if (!Cef.Initialize(s, performDependencyCheck: true, browserProcessHandler: null))
+            throw new InvalidOperationException("Cef.Initialize returned false.");
+        Cef.UIThreadTaskFactory.StartNew(() => ApplyPrivacyPreferences(Cef.GetGlobalRequestContext()));
+    }
+
+    /// <summary>Per-context preferences: no spell-check dictionary downloads, no password/autofill, no Safe Browsing.</summary>
+    public static void ApplyPrivacyPreferences(IRequestContext ctx)
+    {
+        void Run()
+        {
+            foreach (var (k, v) in new (string, object)[]
+            {
+                ("browser.enable_spellchecking", false), ("spellcheck.use_spelling_service", false),
+                ("safebrowsing.enabled", false), ("credentials_enable_service", false), ("autofill.profile_enabled", false),
+                ("autofill.credit_card_enabled", false), ("search.suggest_enabled", false), ("translate.enabled", false),
+                ("alternate_error_pages.enabled", false), ("net.network_prediction_options", 2),
+            })
+            {
+                try { if (ctx.CanSetPreference(k)) ctx.SetPreference(k, v, out _); } catch { /* not in this CEF build */ }
+            }
+        }
+        if (Cef.CurrentlyOnThread(CefThreadIds.TID_UI)) Run(); else Cef.UIThreadTaskFactory.StartNew(Run);
+    }
+}
+
+/// <summary>Makes the WebBrowser control (MSHTML) render as IE11 edge mode for this exe. Per-user, no admin.</summary>
 static class IeEmulation
 {
     const string Key = @"Software\Microsoft\Internet Explorer\Main\FeatureControl\";
@@ -29,6 +109,7 @@ static class IeEmulation
             var exe = Path.GetFileName(Application.ExecutablePath);
             Set("FEATURE_BROWSER_EMULATION", exe, 11001);
             Set("FEATURE_GPU_RENDERING", exe, 1);
+            Set("FEATURE_ENABLE_CLIPCHILDREN_OPTIMIZATION", exe, 1);
         }
         catch { /* not fatal: the IE tab just renders in an older mode */ }
     }

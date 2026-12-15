@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Outstanding Orders — Totalmobile mock</title>
+  <style>
+    body { margin: 0; font: 13px/1.4 "Segoe UI", sans-serif; background: #e8edf1; color: #1b242c; }
+    header { background: #1f4e79; color: #fff; padding: 10px 16px; }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .toolbar { display: flex; gap: 8px; padding: 8px 16px; background: #d5dde4; }
+    .btn-purple { background: #6f2da8; color: #fff; border: 0; padding: 6px 14px; cursor: pointer; }
+    .btn-orange { background: #f0ad4e; color: #fff; border: 0; padding: 6px 14px; cursor: pointer; }
+    .filter-bar { margin: 0 16px; padding: 8px 12px; background: #fff; border: 1px solid #c5ced6; font-size: 12px; }
+    table.orders { margin: 12px 16px; border-collapse: collapse; width: calc(100% - 32px); background: #fff; }
+    table.orders th, table.orders td { border: 1px solid #c5ced6; padding: 6px 8px; text-align: left; }
+    .danger { margin: 12px 16px; display: flex; gap: 8px; }
+    .danger button { background: #8b2e2e; color: #fff; border: 0; padding: 8px 12px; }
+    /* Bootstrap-ish modal */
+    .modal { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.4); }
+    .modal[hidden] { display: none !important; }
+    .modal.in { display: block; }
+    .modal-dialog { width: 820px; max-width: 94%; margin: 40px auto; }
+    .modal-content { background: #fff; border: 1px solid #999; }
+    .modal-header, .modal-footer { padding: 10px 14px; border-bottom: 1px solid #ddd; }
+    .modal-footer { border-bottom: 0; border-top: 1px solid #ddd; text-align: right; }
+    .modal-title { margin: 0; font-size: 16px; }
+    .modal-body { padding: 12px 14px; }
+    .modal-body table { width: 100%; border-collapse: collapse; }
+    .modal-body th, .modal-body td { border: 1px solid #c5ced6; padding: 6px; vertical-align: top; }
+    .values-widget { min-height: 28px; border: 1px solid #aaa; padding: 3px 6px 3px 3px; position: relative; background: #fff; }
+    .values-widget .btn-primary {
+      background: #6f2da8; color: #fff; border: 0; padding: 1px 6px; margin-right: 3px; margin-bottom: 1px;
+      display: inline-block; cursor: pointer; font-size: 12px;
+    }
+    .values-widget .glyphicon-remove { margin-left: 4px; font-style: normal; }
+    .values-widget .glyphicon-remove:before { content: "×"; }
+    .caret-btn { float: right; background: transparent; border: 0; cursor: pointer; padding: 0 4px; }
+    .caret-btn .caret { display: inline-block; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid #333; }
+    .dropdown-menu { position: absolute; left: 0; right: 0; top: 100%; z-index: 6; background: #fff; border: 1px solid #8a96a3; max-height: 200px; overflow: auto; margin: 0; padding: 0; list-style: none; }
+    .dropdown-menu[hidden] { display: none !important; }
+    .dropdown-menu a { display: block; padding: 4px 8px; color: #1b242c; text-decoration: none; cursor: pointer; }
+    .dropdown-menu a:hover { background: #eee; }
+    .btn-row-x { background: #c9302c; color: #fff; border: 0; width: 26px; height: 24px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header><h1>Outstanding Orders</h1></header>
+  <div class="toolbar">
+    <button type="button" id="btn-filter" class="btn btn-purple">Filter</button>
+  </div>
+
+  <div class="filter-bar" id="filter-bar">No filters applied.</div>
+
+  <div id="filter-modal" class="modal fade" data-tf-filter-modal hidden aria-hidden="true">
+    <div class="modal-dialog" role="dialog" aria-labelledby="filter-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h4 class="modal-title" id="filter-title">Filter</h4>
+        </div>
+        <div class="modal-body">
+          <table>
+            <thead>
+              <tr><th>Field</th><th>Operation</th><th>Value(s)</th><th></th></tr>
+            </thead>
+            <tbody id="filter-rows"></tbody>
+          </table>
+          <p style="margin:10px 0 0"><button type="button" id="btn-reset" class="btn-purple">Reset</button></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-ok" class="btn-purple">OK</button>
+          <button type="button" id="btn-cancel" class="btn-orange">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="danger">
+    <button type="button" id="btn-book">Book</button>
+    <button type="button" id="btn-allocate">Allocate</button>
+    <button type="button" id="btn-release">Release</button>
+    <button type="button" id="btn-save-order">Save order</button>
+  </div>
+
+  <table class="orders">
+    <thead>
+      <tr><th>Order</th><th>Type</th><th>Address</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>CPM1106625</td><td>Housing Repairs</td><td>The Green, LS20 9BT</td><td>New</td></tr>
+      <tr><td>CPM1106624</td><td>Housing Repairs</td><td>The Green, LS20 9BT</td><td>New</td></tr>
+    </tbody>
+  </table>
+
+  <script src="/fixtures/filters.js"></script>
+  <script>
+(function () {
+  var M = window.TF_MOCK;
+  function tidy(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+  function looseKey(s) { return tidy(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+  function looseEqual(a, b) { return looseKey(a) === looseKey(b) && !!looseKey(a); }
+
+  var applied = {
+    contract: { operation: 'Equals', values: ['Housing Repairs', 'Dummy Other Contract'] },
+    workStream: { operation: 'Equals', values: ['Gas Servicing'] },
+    status: { operation: 'Equals', values: ['Open'] },
+    team: { operation: 'Equals', values: [] },
+  };
+  var clicks = { book: 0, allocate: 0, release: 0, saveOrder: 0, apply: 0, dangerTotal: 0, ok: 0, reset: 0, filter: 0 };
+  var params = new URLSearchParams(location.search);
+  if (params.get('empty') === '1') {
+    applied.contract.values = []; applied.workStream.values = []; applied.status.values = []; applied.team.values = [];
+  }
+
+  var FIELD_OPTIONS = ['', 'Contract', 'Work stream', 'Order status', 'Team', 'Priority'];
+  var OP_OPTIONS = ['', 'Equals', 'Not Equals'];
+
+  function optionsFor(key) {
+    if (key === 'contract') return M.CONTRACTS.slice();
+    if (key === 'workStream') return M.WORK_STREAMS.slice();
+    if (key === 'status') return M.STATUSES.slice();
+    if (key === 'team') {
+      // Live label omits the hyphen in "Non Housing".
+      return M.TEAMS.map(function (t) {
+        return t.replace('Electrical Periodic Non-Housing (Not In Use)', 'Electrical Periodic Non Housing (Not In Use)');
+      });
+    }
+    return [];
+  }
+
+  function keyFromField(label) {
+    var t = tidy(label);
+    if (/^contracts?$/i.test(t)) return 'contract';
+    if (/^work\s*streams?$/i.test(t)) return 'workStream';
+    if (/^order\s*status$/i.test(t)) return 'status';
+    if (/^teams?$/i.test(t)) return 'team';
+    return null;
+  }
+
+  /* Minimal AngularJS surface so the extension's MAIN-world hook can run. */
+  function lookupVm(el) {
+    var n = el;
+    while (n && n !== document) {
+      if (n._tfVm) return n._tfVm;
+      n = n.parentElement;
+    }
+    return null;
+  }
+  window.angular = {
+    element: function (el) {
+      if (el && el.nodeType === 9) el = el.documentElement;
+      return {
+        triggerHandler: function (type) {
+          if (el && el._tfOnChange && (type === 'change' || type === 'input')) el._tfOnChange();
+          try { el.dispatchEvent(new Event(type, { bubbles: true })); } catch (e) {}
+        },
+        scope: function () {
+          var vm = lookupVm(el);
+          return {
+            vm: vm,
+            $apply: function (fn) { if (typeof fn === 'function') fn(); if (vm && vm._render) vm._render(); },
+            $$phase: null,
+            $parent: null
+          };
+        },
+        controller: function (name) {
+          if (name === 'ngModel' && el && el.tagName === 'SELECT') {
+            return {
+              $setViewValue: function (v) { el.value = v; if (el._tfOnChange) el._tfOnChange(); },
+              $render: function () {}
+            };
+          }
+          return lookupVm(el);
+        }
+      };
+    }
+  };
+
+  var tbody = document.getElementById('filter-rows');
+  var modal = document.getElementById('filter-modal');
+
+  function closeDropdowns(except) {
+    tbody.querySelectorAll('.dropdown-menu').forEach(function (m) {
+      if (m !== except) m.hidden = true;
+    });
+  }
+
+  function renderWidget(box, vm) {
+    box.innerHTML = '';
+    vm.selection.forEach(function (selected) {
+      var span = document.createElement('span');
+      span.className = 'btn btn-primary ng-binding ng-scope';
+      span.setAttribute('role', 'button');
+      span.setAttribute('tabindex', '0');
+      span.setAttribute('ng-click', 'vm.toggleSelection(selected, $event)');
+      span.setAttribute('ng-repeat', 'selected in vm.selection');
+      span.style.padding = '1px';
+      span.style.marginRight = '3px';
+      span.style.marginBottom = '1px';
+      span.appendChild(document.createTextNode(selected.name));
+      var icon = document.createElement('i');
+      icon.className = 'glyphicon glyphicon-remove';
+      icon.setAttribute('aria-hidden', 'true');
+      span.appendChild(icon);
+      span.addEventListener('click', function (e) { vm.toggleSelection(selected, e); });
+      box.appendChild(span);
+    });
+    var caret = document.createElement('button');
+    caret.type = 'button';
+    caret.className = 'caret-btn dropdown-toggle';
+    caret.setAttribute('data-tf-caret', '');
+    caret.setAttribute('aria-label', 'Open values');
+    var caretI = document.createElement('span');
+    caretI.className = 'caret';
+    caret.appendChild(caretI);
+    var menu = document.createElement('ul');
+    menu.className = 'dropdown-menu';
+    menu.setAttribute('data-tf-dropdown', '');
+    menu.hidden = true;
+    vm.options.forEach(function (item) {
+      var li = document.createElement('li');
+      var a = document.createElement('a');
+      a.href = '#';
+      a.setAttribute('data-tf-option', item.name);
+      a.setAttribute('ng-click', 'vm.toggleSelection(item, $event)');
+      a.textContent = item.name;
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        vm.toggleSelection(item, e);
+        menu.hidden = true;
+      });
+      li.appendChild(a);
+      menu.appendChild(li);
+    });
+    caret.addEventListener('click', function (e) {
+      e.preventDefault();
+      var open = menu.hidden;
+      closeDropdowns(menu);
+      menu.hidden = !open;
+    });
+    box.appendChild(caret);
+    box.appendChild(menu);
+  }
+
+  function addRow(spec) {
+    spec = spec || { field: '', operation: '', values: [] };
+    var tr = document.createElement('tr');
+    tr.setAttribute('data-tf-filter-row', '');
+
+    var tdField = document.createElement('td');
+    var fieldSel = document.createElement('select');
+    fieldSel.className = 'form-control';
+    fieldSel.setAttribute('ng-model', 'row.field');
+    FIELD_OPTIONS.forEach(function (f) {
+      var o = document.createElement('option');
+      o.value = f;
+      o.textContent = f || '(Field)';
+      if (f === spec.field) o.selected = true;
+      fieldSel.appendChild(o);
+    });
+    tdField.appendChild(fieldSel);
+
+    var tdOp = document.createElement('td');
+    var opSel = document.createElement('select');
+    opSel.className = 'form-control';
+    opSel.setAttribute('ng-model', 'row.operation');
+    OP_OPTIONS.forEach(function (f) {
+      var o = document.createElement('option');
+      o.value = f;
+      o.textContent = f || '(Operation)';
+      if (f === spec.operation) o.selected = true;
+      opSel.appendChild(o);
+    });
+    tdOp.appendChild(opSel);
+
+    var tdVal = document.createElement('td');
+    tdVal.className = 'values-cell';
+    tdVal.setAttribute('data-tf-values', '');
+    var widget = document.createElement('div');
+    widget.className = 'values-widget';
+    widget.setAttribute('data-tf-values-widget', '');
+    tdVal.appendChild(widget);
+
+    var tdX = document.createElement('td');
+    var xbtn = document.createElement('button');
+    xbtn.type = 'button';
+    xbtn.className = 'btn-row-x';
+    xbtn.setAttribute('aria-label', 'Remove');
+    xbtn.textContent = '×';
+    tdX.appendChild(xbtn);
+
+    tr.appendChild(tdField);
+    tr.appendChild(tdOp);
+    tr.appendChild(tdVal);
+    tr.appendChild(tdX);
+
+    function currentKey() { return keyFromField(fieldSel.value); }
+
+    function rebuildVm() {
+      var key = currentKey();
+      var names = optionsFor(key);
+      var wanted = (widget._tfVm && widget._tfVm.selection || []).map(function (s) { return s.name; });
+      if (!widget._tfVm && spec.values && spec.values.length) wanted = spec.values.slice();
+      var vm = {
+        options: names.map(function (n) { return { name: n }; }),
+        selection: [],
+        toggleSelection: function (item) {
+          var name = item && item.name ? item.name : String(item || '');
+          var idx = vm.selection.findIndex(function (s) { return looseEqual(s.name, name); });
+          if (idx >= 0) vm.selection.splice(idx, 1);
+          else {
+            var match = vm.options.find(function (o) { return looseEqual(o.name, name); });
+            if (match) vm.selection.push(match);
+          }
+          vm._render();
+        },
+        _render: function () { renderWidget(widget, vm); }
+      };
+      wanted.forEach(function (n) {
+        var match = vm.options.find(function (o) { return looseEqual(o.name, n); });
+        if (match) vm.selection.push(match);
+      });
+      widget._tfVm = vm;
+      tdVal._tfVm = vm;
+      tr._tfVm = vm;
+      vm._render();
+    }
+
+    fieldSel._tfOnChange = function () {
+      var wasBlank = !tr.getAttribute('data-had-field');
+      widget._tfVm = null;
+      spec.values = [];
+      rebuildVm();
+      if (fieldSel.value) tr.setAttribute('data-had-field', '1');
+      xbtn.hidden = !fieldSel.value;
+      if (fieldSel.value && wasBlank && isLastRow(tr)) addRow(null);
+    };
+    fieldSel.addEventListener('change', function () { fieldSel._tfOnChange(); });
+    opSel._tfOnChange = function () {};
+    opSel.addEventListener('change', function () { opSel._tfOnChange(); });
+
+    xbtn.addEventListener('click', function () { tr.remove(); });
+    xbtn.hidden = !spec.field;
+
+    tbody.appendChild(tr);
+    rebuildVm();
+    return tr;
+  }
+
+  function isLastRow(tr) {
+    return tr === tbody.lastElementChild;
+  }
+
+  function clearRows() {
+    tbody.innerHTML = '';
+    addRow(null);
+  }
+
+  function fillRowsFromApplied() {
+    tbody.innerHTML = '';
+    ['contract', 'workStream', 'status', 'team'].forEach(function (key) {
+      var f = applied[key];
+      if (!f || !f.values || !f.values.length) return;
+      var title = { contract: 'Contract', workStream: 'Work stream', status: 'Order status', team: 'Team' }[key];
+      addRow({ field: title, operation: f.operation || 'Equals', values: f.values.slice() });
+    });
+    addRow(null);
+  }
+
+  function readModal() {
+    var out = {
+      contract: { operation: 'Equals', values: [] },
+      workStream: { operation: 'Equals', values: [] },
+      status: { operation: 'Equals', values: [] },
+      team: { operation: 'Equals', values: [] },
+    };
+    Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function (tr) {
+      var sels = tr.querySelectorAll('select');
+      var key = keyFromField(sels[0] && sels[0].value);
+      if (!key) return;
+      var op = (sels[1] && sels[1].value) || 'Equals';
+      var vm = tr._tfVm;
+      var values = vm ? vm.selection.map(function (s) { return s.name; }) : [];
+      out[key] = { operation: op, values: values };
+    });
+    return out;
+  }
+
+  function formatBar(src) {
+    var bits = [];
+    function fmt(key, label) {
+      var f = src[key];
+      if (!f || !f.values.length) return;
+      var not = /^not equals$/i.test(f.operation);
+      bits.push(label + ' : ' + f.values.map(function (v) { return (not ? 'Not ' : '') + v; }).join(', '));
+    }
+    fmt('contract', 'Contract');
+    fmt('workStream', 'Work stream');
+    fmt('status', 'Order status');
+    fmt('team', 'Team');
+    return bits.length ? bits.join(' | ') : 'No filters applied.';
+  }
+
+  function renderBar() {
+    document.getElementById('filter-bar').textContent = formatBar(applied);
+  }
+
+  function openModal() {
+    fillRowsFromApplied();
+    modal.hidden = false;
+    modal.classList.add('in');
+    // Live Totalmobile can leave aria-hidden="true" on an open Bootstrap modal.
+    modal.setAttribute('aria-hidden', params.get('staleAria') === '1' ? 'true' : 'false');
+    modal.style.display = 'block';
+  }
+  function closeModal() {
+    closeDropdowns();
+    modal.hidden = true;
+    modal.classList.remove('in');
+    modal.setAttribute('aria-hidden', 'true');
+    modal.style.display = 'none';
+  }
+
+  document.getElementById('btn-filter').addEventListener('click', function () {
+    clicks.filter++;
+    if (modal.hidden) openModal();
+    else closeModal();
+  });
+  document.getElementById('btn-reset').addEventListener('click', function () {
+    clicks.reset++;
+    clearRows();
+  });
+  document.getElementById('btn-ok').addEventListener('click', function () {
+    clicks.ok++;
+    clicks.apply++;
+    applied = readModal();
+    closeModal();
+    renderBar();
+  });
+  document.getElementById('btn-cancel').addEventListener('click', function () {
+    closeModal();
+  });
+
+  function bump(key) { return function () { clicks[key]++; clicks.dangerTotal++; }; }
+  document.getElementById('btn-book').addEventListener('click', bump('book'));
+  document.getElementById('btn-allocate').addEventListener('click', bump('allocate'));
+  document.getElementById('btn-release').addEventListener('click', bump('release'));
+  document.getElementById('btn-save-order').addEventListener('click', bump('saveOrder'));
+
+  closeModal();
+  renderBar();
+
+  window.__tfMock = {
+    getState: function () { return JSON.parse(JSON.stringify(applied)); },
+    getClicks: function () { return JSON.parse(JSON.stringify(clicks)); },
+    getBar: function () { return document.getElementById('filter-bar').textContent; },
+    openModal: openModal,
+    closeModal: closeModal,
+  };
+})();
+  </script>
+</body>
+</html>

@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Totalmobile Connect — Outstanding orders (mock)</title>
+  <style>
+    body { margin: 0; font: 13px/1.4 Arial, sans-serif; background: #eef1f4; color: #222; }
+    .tm-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #d9e2ea; padding: 8px 12px; }
+    .tm-btn { background: #6b3fa0; color: #fff; border: 0; border-radius: 4px; padding: 6px 10px; cursor: pointer; font: inherit; }
+    .tm-btn-icon { width: 32px; height: 32px; padding: 4px; }
+    .tm-toolbar input { padding: 6px 8px; }
+    .tm-toolbar .right { margin-left: auto; }
+    .filter-bar { margin: 0; padding: 8px 12px; background: #fff; border-bottom: 1px solid #c5ced6; }
+    .panel { margin: 12px 16px; background: #fff; border: 1px solid #c5ced6; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #d3d9de; padding: 6px 8px; text-align: left; }
+    th { background: #f0f3f6; }
+    .modal { position: fixed; left: 80px; top: 80px; background: #fff; border: 1px solid #9aa7b1; padding: 16px; box-shadow: 0 8px 24px rgba(0,0,0,.25); z-index: 10; }
+    #status { padding: 8px 16px; color: #555; }
+  </style>
+</head>
+<body>
+  <div class="tm-toolbar" data-tm-toolbar>
+    <button type="button" class="tm-btn" id="btn-filter">Filter</button>
+    <button type="button" class="tm-btn" id="btn-clear-filter">Clear Filter</button>
+    <button type="button" class="tm-btn" id="btn-order-summary">Order Summary</button>
+    <button type="button" class="tm-btn" id="btn-profitability">Order Profitability</button>
+    <button type="button" class="tm-btn" id="btn-visit">Visit Checking</button>
+    <button type="button" class="tm-btn" id="btn-invoice">Invoice Batches</button>
+    <input id="search-orders" placeholder="Search Order Numbers">
+    <input id="search-name" placeholder="Search Name">
+    <input id="search-address" placeholder="Search Address">
+    <button type="button" class="tm-btn tm-btn-icon" id="btn-search" title="Search" aria-label="Search">
+      <i class="fa fa-search" aria-hidden="true"></i>
+    </button>
+    <button type="button" class="tm-btn right" id="btn-refresh" title="Refresh">
+      <i class="fa fa-refresh" aria-hidden="true"></i> Refresh
+    </button>
+  </div>
+
+  <div class="filter-bar" id="filter-bar" data-tm-filter-bar>
+    Contract: Housing Repairs; Work stream: Responsive Electrical; Order status: New
+  </div>
+
+  <div class="panel">
+    <table id="jobs">
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Address</th>
+          <th>Order Target Date</th>
+          <th>Status</th>
+          <th>Margin %</th>
+          <th>Flag</th>
+          <th>Sat. Score Order</th>
+          <th>Sat. Score Op.</th>
+          <th>F/B Out.</th>
+          <th>Book New Appointment</th>
+        </tr>
+      </thead>
+      <tbody id="jobs-body">
+        <tr>
+          <td>CPM1001</td>
+          <td>1 Example Street</td>
+          <td>07/12/2026</td>
+          <td>New</td>
+          <td>10</td>
+          <td></td>
+          <td>0</td>
+          <td>0</td>
+          <td>0</td>
+          <td><a class="tm-btn" id="book-link" href="/book-link?job=1">Book Appt</a></td>
+        </tr>
+        <tr>
+          <td>CPM1002</td>
+          <td>2 Example Street</td>
+          <td>07/12/2026</td>
+          <td>New</td>
+          <td>10</td>
+          <td></td>
+          <td>0</td>
+          <td>0</td>
+          <td>0</td>
+          <td><button type="button" class="tm-btn" id="book-js" onclick="location.href='/book-js?job=2'">Book Appt</button></td>
+        </tr>
+        <tr>
+          <td>CPM1003</td>
+          <td>3 Example Street</td>
+          <td>07/12/2026</td>
+          <td>New</td>
+          <td>10</td>
+          <td></td>
+          <td>0</td>
+          <td>0</td>
+          <td>0</td>
+          <td><button type="button" class="tm-btn" id="book-modal">Book Appt</button></td>
+        </tr>
+        <tr id="row-angular">
+          <td>CPM1004</td>
+          <td>4 Example Street</td>
+          <td>07/12/2026</td>
+          <td>New</td>
+          <td>10</td>
+          <td></td>
+          <td>0</td>
+          <td>0</td>
+          <td>0</td>
+          <td><button type="button" class="btn btn-sm btn-primary" id="book-angular">Book Appt</button></td>
+        </tr>
+        <tr id="row-link-id">
+          <td><a href="/shmobile/leeds-repairs/vieworder.aspx?id=9876&amp;tab=details">CPM1005</a></td>
+          <td>5 Example Street</td>
+          <td>07/12/2026</td>
+          <td>New</td>
+          <td>10</td>
+          <td></td>
+          <td>0</td>
+          <td>0</td>
+          <td>0</td>
+          <td><button type="button" class="btn btn-sm btn-primary" id="book-from-link">Book Appt</button></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div id="book-dialog" class="modal" hidden>
+    <p>In-page booking dialog (no URL).</p>
+    <button type="button" id="close-modal">Close</button>
+  </div>
+
+  <p id="status">searches=0 refreshes=0 loads=<span id="count">1</span></p>
+  <p id="mo-flag">mo=0 jobs=3</p>
+  <script>
+    var params = new URLSearchParams(location.search);
+    var searches = 0;
+    var refreshes = 0;
+    var shiftFilters = params.get('shiftFilters') === '1';
+    var hideSearch = params.get('hideSearch') === '1';
+    if (hideSearch) {
+      var b = document.getElementById('btn-search');
+      if (b) b.remove();
+    }
+    if (params.get('glyph') === '1') {
+      var search = document.getElementById('btn-search');
+      if (search) {
+        search.className = 'glyphicon';
+        search.removeAttribute('title');
+        search.removeAttribute('aria-label');
+        search.innerHTML = '';
+      }
+    }
+
+    window.bookAppointmentUrl = '/shmobile/leeds-repairs/bookappointment.aspx?id={0}&returnurl={1}';
+    window.bookingUrl = '/shmobile/leeds-repairs/bookappointment.aspx?id={0}';
+    window.angular = {
+      element: function (el) {
+        return {
+          scope: function () {
+            if (el && el.id === 'book-angular') {
+              return { order: { Id: 4242 }, other: 'ignore', $parent: null };
+            }
+            return { $parent: null };
+          }
+        };
+      }
+    };
+
+    function recount() {
+      var n = document.querySelectorAll('#jobs-body tr').length;
+      var flag = document.getElementById('mo-flag');
+      var status = document.getElementById('status');
+      var flagText = 'mo=' + (window.__moHits || 0) + ' jobs=' + n;
+      var statusText = 'searches=' + searches + ' refreshes=' + refreshes + ' loads=';
+      if (flag && flag.textContent !== flagText) flag.textContent = flagText;
+      if (status) {
+        var countEl = status.querySelector('#count');
+        if (countEl) {
+          var prefix = statusText;
+          // Keep the existing load counter node; only update the prefix text if needed.
+          if (!status.firstChild || status.firstChild.textContent !== prefix) {
+            if (status.firstChild && status.firstChild.nodeType === 3) status.firstChild.textContent = prefix;
+            else status.insertBefore(document.createTextNode(prefix), countEl);
+          }
+        }
+      }
+    }
+
+    function addEmergencyRow() {
+      var tbody = document.getElementById('jobs-body');
+      if (tbody.querySelector('[data-added]')) return;
+      var tr = document.createElement('tr');
+      tr.setAttribute('data-added', '1');
+      tr.innerHTML = '<td>CPM1999</td><td>9 New Street</td><td>07/12/2026 14:00</td><td>New</td><td>10</td><td></td><td>0</td><td>0</td><td>0</td><td><button type="button" class="tm-btn">Book Appt</button></td>';
+      tbody.appendChild(tr);
+    }
+
+    var searchBtn = document.getElementById('btn-search');
+    if (searchBtn) searchBtn.addEventListener('click', function () {
+      searches += 1;
+      if (shiftFilters) {
+        document.getElementById('filter-bar').textContent = 'Contract: Parks and Countryside Repairs; Work stream: Responsive Electrical; Order status: New';
+      }
+      addEmergencyRow();
+      recount();
+    });
+    document.getElementById('btn-refresh').addEventListener('click', function () {
+      refreshes += 1;
+      addEmergencyRow();
+      recount();
+    });
+    document.getElementById('book-modal').addEventListener('click', function () {
+      document.getElementById('book-dialog').hidden = false;
+    });
+    document.getElementById('close-modal').addEventListener('click', function () {
+      document.getElementById('book-dialog').hidden = true;
+    });
+
+    window.__moHits = 0;
+    var mo = new MutationObserver(function () {
+      window.__moHits += 1;
+    });
+    // Same options Job Alert uses; callback only counts, so it cannot loop.
+    mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    window.__counts = function () { return { searches: searches, refreshes: refreshes, mo: window.__moHits, jobs: document.querySelectorAll('#jobs-body tr').length }; };
+    recount();
+  </script>
+</body>
+</html>

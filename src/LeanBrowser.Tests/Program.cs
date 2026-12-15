@@ -1,4 +1,10 @@
 using LeanBrowser.Core;
+if (args.Length == 2 && args[0] == "--dump-bundle")
+{
+    File.WriteAllText(args[1], LeanBrowser.App.Inject.TotalmobileBundle("{\"bookApptNewWindow\":true}"));
+    Console.WriteLine("bundle written: " + new FileInfo(args[1]).Length + " bytes");
+    return 0;
+}
 
 int pass = 0, fail = 0;
 void Check(bool ok, string what) { if (ok) { pass++; Console.WriteLine("  ok   " + what); } else { fail++; Console.WriteLine("  FAIL " + what); } }
@@ -68,6 +74,103 @@ Console.WriteLine("Placeholder host filter");
     Check(h.ShouldBlock("https://securepubads.g.doubleclick.net/x.js", "https://news.com", RequestKind.Script), "subdomain of listed host blocked");
     Check(!h.ShouldBlock("https://doubleclick.net/", "", RequestKind.Document), "top-level document never blocked");
     Check(!h.ShouldBlock("https://example.com/ads.js", "", RequestKind.Script), "unlisted host allowed");
+}
+
+
+Console.WriteLine("Filter engine (uBO/ABP syntax)");
+{
+    var f = new FilterEngine();
+    f.Load(string.Join("\n", new[] {
+        "! comment", "||doubleclick.net^", "||ads.example.com^$third-party", "/banner/*/ad_", "||tracker.test^$script,domain=news.com|~safe.news.com",
+        "@@||doubleclick.net/allowed/$script", "||evil.com^$important", "@@||evil.com^", "example.org##.ad-box", "##.generic-ad", "example.org#@#.generic-ad",
+        "news.com##+js(set-constant, x, 1)", "@@||mybank.com^$document", "/^https?:\\/\\/[a-z]+\\.adnet\\.io\\//", "||cdn.site.com/ads/*.js|",
+        "||noremove.com^$removeparam=utm", "0.0.0.0 hostsfile.test" }));
+    Check(f.ShouldBlock("https://securepubads.g.doubleclick.net/tag.js", "https://news.com/", RequestKind.Script), "||host^ blocks subdomain");
+    Check(!f.ShouldBlock("https://notdoubleclick.net/x", "https://news.com/", RequestKind.Script), "||host^ respects label boundary");
+    Check(!f.ShouldBlock("https://doubleclick.net/allowed/x.js", "https://news.com/", RequestKind.Script), "@@ exception wins");
+    Check(f.ShouldBlock("https://ads.example.com/a.gif", "https://other.com/", RequestKind.Image) && !f.ShouldBlock("https://ads.example.com/a.gif", "https://www.example.com/", RequestKind.Image), "$third-party");
+    Check(f.ShouldBlock("https://site.com/banner/big/ad_1.png", "https://site.com/", RequestKind.Image), "wildcard path rule");
+    Check(f.ShouldBlock("https://tracker.test/t.js", "https://www.news.com/", RequestKind.Script), "$domain= include");
+    Check(!f.ShouldBlock("https://tracker.test/t.js", "https://safe.news.com/", RequestKind.Script), "$domain= ~exclude");
+    Check(!f.ShouldBlock("https://tracker.test/t.png", "https://www.news.com/", RequestKind.Image), "type option limits rule");
+    Check(f.ShouldBlock("https://evil.com/x", "https://a.com/", RequestKind.Script), "$important beats @@");
+    Check(!f.ShouldBlock("https://doubleclick.net/x", "https://mybank.com/", RequestKind.Script), "@@$document allowlists a site");
+    Check(f.ShouldBlock("https://abc.adnet.io/x", "https://a.com/", RequestKind.Xhr), "regex rule");
+    Check(f.ShouldBlock("https://cdn.site.com/ads/one.js", "https://a.com/", RequestKind.Script) && !f.ShouldBlock("https://cdn.site.com/ads/one.js?x", "https://a.com/", RequestKind.Script), "end anchor |");
+    Check(!f.ShouldBlock("https://noremove.com/x", "https://a.com/", RequestKind.Script), "unsupported $removeparam rule skipped (no false block)");
+    Check(f.ShouldBlock("https://hostsfile.test/a", "https://a.com/", RequestKind.Image), "hosts-file line");
+    Check(!f.ShouldBlock("https://doubleclick.net/", "", RequestKind.Document), "top-level document never blocked");
+    var css = f.CosmeticCss("https://www.example.org/page", true);
+    Check(css.Contains(".ad-box{display:none!important}") && !css.Contains(".generic-ad"), "specific cosmetic + #@# exception");
+    Check(f.CosmeticCss("https://other.net/", true).Contains(".generic-ad"), "generic cosmetic elsewhere");
+    Check(!f.CosmeticCss("https://news.com/", true).Contains("set-constant"), "scriptlets skipped");
+    Check(FilterEngine.BaseDomain("a.b.bbc.co.uk") == "bbc.co.uk" && FilterEngine.BaseDomain("x.example.com") == "example.com", "base domain");
+}
+
+Console.WriteLine("Search engines + image search");
+{
+    Check(SearchEngines.ResolveInput("bbc.co.uk", "google", false) == "https://bbc.co.uk", "host-like text opens site");
+    Check(SearchEngines.ResolveInput("192.168.1.64", "google", false) == "http://192.168.1.64", "LAN IP opens over http (CCTV)");
+    Check(SearchEngines.ResolveInput("cheap flights", "brave", false) == "https://search.brave.com/search?q=cheap%20flights", "search with chosen engine");
+    Check(SearchEngines.ResolveInput("red fox", "bing", true) == "https://www.bing.com/images/search?q=red%20fox", "Images mode");
+    Check(SearchEngines.All.Length == 8 && SearchEngines.Get("nope").Id == "duckduckgo", "8 engines, unknown -> DuckDuckGo");
+    Check(ReverseImageSearch.Build("tineye", "https://x.com/a.jpg") == "https://tineye.com/search?url=https%3A%2F%2Fx.com%2Fa.jpg", "TinEye by URL");
+    Check(ReverseImageSearch.Build("lens", "data:image/png;base64,AAA") == null && ReverseImageSearch.Build("lens", "blob:https://x/1") == null, "data:/blob: need upload");
+}
+
+Console.WriteLine("Job Alert tracker (beep / ntfy schedule)");
+{
+    var tr = new JobAlertTracker { Settings = new JobAlertSettings { BeepIntervalSec = 60, NtfyEnabled = true, NtfyTopic = "jobalert-test1234", NtfyReminderMinutes = 3 } };
+    var t0 = new DateTime(2026, 12, 15, 9, 0, 0);
+    var e1 = new Emergency("CPM1057331", "15/12/2026 10:21", "1 High St", "New");
+    var a = tr.OnScan("tab1", true, new[] { e1 }, t0);
+    Check(a.Beep && a.NewEmergencies.Count == 1 && a.NtfySends.Count == 1 && a.NtfySends[0].Kind == "alert", "new emergency: beep + ntfy alert at once");
+    a = tr.OnScan("tab1", true, new[] { e1 }, t0.AddSeconds(5));
+    Check(!a.Beep && a.NtfySends.Count == 0, "same job again (page refresh): no duplicate");
+    Check(!tr.Tick(t0.AddSeconds(59)).Beep && tr.Tick(t0.AddSeconds(60)).Beep, "beeps again every 60 s");
+    var r = tr.Tick(t0.AddMinutes(3));
+    Check(r.NtfySends.Count == 1 && r.NtfySends[0].Kind == "reminder", "ntfy reminder after 3 min");
+    tr.OnScan("tab2", false, new Emergency[0], t0.AddMinutes(4));
+    Check(tr.ActiveCount == 1, "page without a job table doesn't clear alerts");
+    tr.OnScan("tab1", true, new Emergency[0], t0.AddMinutes(4));
+    Check(tr.ActiveCount == 0 && !tr.Tick(t0.AddMinutes(6)).Beep, "job gone (time cleared / not New) stops alerts");
+    tr.OnScan("tab1", true, new[] { e1 }, t0.AddMinutes(7));
+    tr.MarkDone("cpm1057331");
+    Check(tr.ActiveCount == 0 && tr.OnScan("tab1", true, new[] { e1 }, t0.AddMinutes(8)).NewEmergencies.Count == 0, "mark done silences it");
+    tr.UndoDone("CPM1057331");
+    tr.Settings.Muted = true;
+    var m = tr.OnScan("tab1", true, new[] { e1 }, t0.AddMinutes(9));
+    Check(m.NewEmergencies.Count == 1 && !m.Beep, "mute: tracked but silent");
+    var b = new Ntfy.Budget();
+    int ok = 0; for (int i = 0; i < 300; i++) if (b.TryUse(t0, reminder: true)) ok++;
+    Check(ok == 240 && b.TryUse(t0, false) && b.Count == 241, "reminders stop at 240, first alerts can still go");
+    Check(Ntfy.IsValidTopic(Ntfy.GenerateTopic()) && !Ntfy.IsValidTopic("bad topic"), "topic generation/validation");
+}
+
+Console.WriteLine("Auto Refresh options");
+{
+    var kv = new KeyValueStore();
+    var o = new AutoRefreshOptions { IntervalSec = 60, Mode = RefreshMode.ClickRefresh, JitterPct = 10 };
+    o.SaveFor(kv, "connect.totalmobile.co.uk");
+    var back = AutoRefreshOptions.LoadFor(KeyValueStore.Parse(kv.Serialize()), "connect.totalmobile.co.uk", true);
+    Check(back.IntervalSec == 60 && back.Mode == RefreshMode.ClickRefresh && back.JitterPct == 10 && !back.FallbackReload, "remembered per site, reload fallback off by default");
+    Check(AutoRefreshOptions.LoadFor(kv, "new.site", true).Mode == RefreshMode.ClickSearch && AutoRefreshOptions.LoadFor(kv, "other.site", false).Mode == RefreshMode.Reload, "defaults: Search on Totalmobile, reload elsewhere");
+    var rng = new Random(1); bool inRange = true;
+    for (int i = 0; i < 200; i++) { var d = o.NextDelay(rng).TotalSeconds; if (d < 54 || d > 66) inRange = false; }
+    Check(inRange, "jitter stays within +/-10%");
+}
+
+Console.WriteLine("VPN catalog (top 10 + configs)");
+{
+    Check(VpnCatalog.Providers.Length == 12, "10 providers + WireGuard + OpenVPN");
+    var ex = new VpnProfile("Express NY", VpnProvider.ExpressVPN, "USA - New York");
+    Check(ex.Connect()[0].Arguments == "connect \"USA - New York\"" && ex.Connect()[0].Elevate && ex.Disconnect()[0].Arguments == "disconnect", "ExpressVPN expressvpnctl");
+    var pia = new VpnProfile("PIA UK", VpnProvider.PrivateInternetAccess, "uk-london");
+    Check(string.Join("|", pia.Connect().Select(c => c.Arguments)) == "background enable|set region uk-london|connect", "PIA piactl");
+    Check(new VpnProfile("WS", VpnProvider.Windscribe, "US Central").Connect()[0].Arguments == "connect \"US Central\"", "Windscribe CLI");
+    Check(new VpnProfile("HS", VpnProvider.HotspotShield).Connect()[0].Note != null, "Hotspot Shield opens the app");
+    var rt = VpnProfile.Parse(pia.Serialize());
+    Check(rt == pia, "profile save/load");
 }
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");

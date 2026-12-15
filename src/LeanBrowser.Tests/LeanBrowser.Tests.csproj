@@ -9,5 +9,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" />
+    <!-- The real page-script builder and the same embedded files, so the JS tests run the exact bundle the browser injects. -->
+    <Compile Include="../LeanBrowser.App/Inject.cs" Link="Inject.cs" />
+    <EmbeddedResource Include="../LeanBrowser.App/inject/**/*.js;../LeanBrowser.App/inject/**/*.css" Link="inject/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

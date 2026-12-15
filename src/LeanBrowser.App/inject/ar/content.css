@@ -1,0 +1,25 @@
+/* Auto Refresh — pick-button overlay. No flashing or pulsing. StandingInRed Studios. */
+
+.ar-pick-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2147483646;
+  background: #20242c;
+  color: #e8eaed;
+  font: 13px/1.4 system-ui, "Segoe UI", sans-serif;
+  padding: 10px 16px;
+  border-bottom: 1px solid #6b90d0;
+  text-align: center;
+  pointer-events: none;
+}
+
+.ar-pick-banner strong {
+  font-weight: 650;
+}
+
+html.ar-pick-mode,
+html.ar-pick-mode * {
+  cursor: crosshair !important;
+}
