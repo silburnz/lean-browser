@@ -28,8 +28,10 @@ sealed class MainForm : Form
     readonly ToolStripDropDownButton _bookmarksMenu = new("Bookmarks");
     readonly ToolStripSplitButton _shield = new("Shield: On") { ToolTipText = "Ad and tracker blocking for this site (click to toggle)" };
     readonly ToolStripButton _autoRefresh = new("Auto refresh") { ToolTipText = "Auto Refresh for this tab" };
+#if !STANDARD
     readonly ToolStripButton _alerts = new("Alerts: 0") { ToolTipText = "Job Alert emergencies" };
-    readonly ToolStripDropDownButton _filters = new("Filters") { ToolTipText = "Total Filters presets for the Totalmobile orders screen" };
+    readonly ToolStripDropDownButton _filters = new("Filters") { ToolTipText = "Presets for the orders screen" };
+#endif
     readonly ToolStripDropDownButton _ie = new("IE mode (CCTV)") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
     readonly ToolStripDropDownButton _vpn = new("VPN") { ToolTipText = "Switch whole-PC VPN profile" };
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
@@ -55,7 +57,11 @@ sealed class MainForm : Form
             Btn("\u2715", "Close tab (Ctrl+W)", CloseCurrentTab),
             _address, _engine, _star, _playInPlayer, _pw, _menu,
         });
-        _tools.Items.AddRange(new ToolStripItem[] { _hiddenBtn, new ToolStripSeparator(), _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh, _alerts, _filters, new ToolStripSeparator(), _ie, _vpn });
+        _tools.Items.AddRange(new ToolStripItem[] { _hiddenBtn, new ToolStripSeparator(), _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh,
+#if !STANDARD
+            _alerts, _filters,
+#endif
+            new ToolStripSeparator(), _ie, _vpn });
         _statusBar.Items.AddRange(new ToolStripItem[] { _status, _blocked });
         _address.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
         _address.AutoCompleteSource = AutoCompleteSource.CustomSource;
@@ -66,9 +72,11 @@ sealed class MainForm : Form
         _shield.DropDownOpening += (_, _) => Diag.Log("menus", "shield menu opened");
         _shield.DropDownOpening += (_, _) => BuildShieldMenu();
         _autoRefresh.Click += (_, _) => { if (Current is CefTab t) ShowAutoRefresh(t); else MessageBox.Show(this, "Auto Refresh works in normal and private tabs, not IE mode.", "Auto Refresh"); };
+#if !STANDARD
         _alerts.Click += (_, _) => ShowJobAlerts();
         _filters.DropDownOpening += (_, _) => Diag.Log("menus", "filters menu opened");
         _filters.DropDownOpening += async (_, _) => await BuildFiltersMenu();
+#endif
         _ie.DropDownOpening += (_, _) => Diag.Log("menus", "ie menu opened");
         _ie.DropDownOpening += (_, _) => BuildIeMenu();
         _vpn.DropDownOpening += (_, _) => Diag.Log("menus", "vpn menu opened");
@@ -88,7 +96,9 @@ sealed class MainForm : Form
         _star.Click += (_, _) => ToggleBookmark();
         BuildEngineMenu(); BuildMainMenu(); BuildBookmarksMenu();
         AppState.BookmarksChanged += OnBookmarksChanged;
+#if !STANDARD
         JobAlertService.Changed += OnAlertsChanged;
+#endif
         AdBlock.Updated += OnAdblockUpdated;
 
         if (isPrivate)
@@ -118,11 +128,17 @@ sealed class MainForm : Form
         FormClosed += (_, _) =>
         {
             AppState.Windows.Remove(this);
-            AppState.BookmarksChanged -= OnBookmarksChanged; JobAlertService.Changed -= OnAlertsChanged; AdBlock.Updated -= OnAdblockUpdated;
+            AppState.BookmarksChanged -= OnBookmarksChanged;
+#if !STANDARD
+            JobAlertService.Changed -= OnAlertsChanged;
+#endif
+            AdBlock.Updated -= OnAdblockUpdated;
         };
         RefreshAutocomplete();
         FitAddress();
+#if !STANDARD
         OnAlertsChanged(null, EventArgs.Empty);
+#endif
         WindowCreated?.Invoke(this, this);
     }
 
@@ -137,6 +153,7 @@ sealed class MainForm : Form
             UpdateChrome();
         }));
     }
+#if !STANDARD
     void OnAlertsChanged(object? s, EventArgs e)
     {
         if (IsDisposed) return;
@@ -146,6 +163,7 @@ sealed class MainForm : Form
         _alerts.BackColor = n > 0 ? Color.FromArgb(179, 59, 50) : (_isPrivateWindow ? PrivateBack : SystemColors.Control);
         _alerts.ForeColor = n > 0 || _isPrivateWindow ? Color.White : SystemColors.ControlText;
     }
+#endif
 
     public static string HomeUrl
     {
@@ -341,7 +359,10 @@ sealed class MainForm : Form
         if (!_address.Focused) _address.Text = c.Url;
         _star.Text = AppState.Bookmarks.Contains(c.Url) ? "\u2605" : "\u2606";
         bool cef = c is CefTab;
-        _shield.Enabled = cef; _autoRefresh.Enabled = cef; _filters.Enabled = cef;
+        _shield.Enabled = cef; _autoRefresh.Enabled = cef;
+#if !STANDARD
+        _filters.Enabled = cef;
+#endif
         _shield.Text = !cef ? "Shield: n/a" : AppState.Sites.IsBlockingEnabled(c.Url) ? "Shield: On" : "Shield: Off";
         _ie.Enabled = !_isPrivateWindow && !c.IsPrivate;
         _ie.ToolTipText = _ie.Enabled ? "Open this site in IE mode for the Hikvision plugin" : "IE mode isn't available for private tabs (MSHTML shares the normal Windows cookie store).";
@@ -527,8 +548,9 @@ sealed class MainForm : Form
         Add(_menu, "New private window (Ctrl+Shift+N)", () => OpenNewWindow(HomeUrl, true));
         _menu.DropDownItems.Add(new ToolStripSeparator());
         Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); RefreshAutocomplete(); });
-        var tm = new ToolStripMenuItem("Totalmobile features (Auto Refresh, Job Alert, Total Filters)") { Checked = AppState.TotalmobileFeatures };
-        tm.Click += (_, _) => { AppState.TotalmobileFeatures = !AppState.TotalmobileFeatures; Diag.Log("settings", "Totalmobile features " + (AppState.TotalmobileFeatures ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+#if !STANDARD
+        var tm = new ToolStripMenuItem("Totalmobile features (Auto Refresh, Job Alert, Total Filters)") { Checked = AppState.PageScriptsEnabled };
+        tm.Click += (_, _) => { AppState.PageScriptsEnabled = !AppState.PageScriptsEnabled; Diag.Log("settings", "Totalmobile features " + (AppState.PageScriptsEnabled ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
         if (Current is CefTab alsoTab && SiteGate.HostOf(alsoTab.Url) is string alsoHost && alsoHost.Length > 0 && !SiteGate.IsTotalmobileHost(alsoHost))
         {
@@ -536,6 +558,11 @@ sealed class MainForm : Form
             also.Click += (_, _) => { SiteGate.SetAlsoSite(alsoTab.Url, !SiteGate.IsAlsoSite(alsoTab.Url)); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
             _menu.DropDownItems.Add(also);
         }
+#else
+        var tm = new ToolStripMenuItem("Page scripts (Auto Refresh)") { Checked = AppState.PageScriptsEnabled };
+        tm.Click += (_, _) => { AppState.PageScriptsEnabled = !AppState.PageScriptsEnabled; Diag.Log("settings", "Auto Refresh scripts " + (AppState.PageScriptsEnabled ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+        _menu.DropDownItems.Add(tm);
+#endif
         var ryd = new ToolStripMenuItem("Show YouTube dislikes (Return YouTube Dislike)") { Checked = AppState.ShowDislikes };
         ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; Diag.Log("settings", "YouTube dislikes " + (AppState.ShowDislikes ? "on" : "off")); BuildMainMenu(); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
         _menu.DropDownItems.Add(ryd);
@@ -618,10 +645,11 @@ sealed class MainForm : Form
 
     void ShowAutoRefresh(CefTab t)
     {
-        if (!t.AutoRefresh.Running) t.AutoRefresh.LoadSiteOptions(looksLikeTotalmobile: t.Url.IndexOf("totalmobile", StringComparison.OrdinalIgnoreCase) >= 0 || t.Url.IndexOf(".aspx", StringComparison.OrdinalIgnoreCase) >= 0);
+        if (!t.AutoRefresh.Running) t.AutoRefresh.LoadSiteOptions(looksLikeOrdersScreen: t.Url.IndexOf(string.Concat("total", "mobile"), StringComparison.OrdinalIgnoreCase) >= 0 || t.Url.IndexOf(".aspx", StringComparison.OrdinalIgnoreCase) >= 0);
         new AutoRefreshForm(t).Show(this);
     }
 
+#if !STANDARD
     public void ShowJobAlerts()
     {
         if (InvokeRequired) { BeginInvoke(new Action(ShowJobAlerts)); return; }
@@ -674,6 +702,7 @@ sealed class MainForm : Form
         });
         _filters.DropDownItems.Add(new ToolStripMenuItem("Only clicks filter controls, never booking/allocation/release.") { Enabled = false });
     }
+#endif
 
     void BuildIeMenu()
     {

@@ -27,18 +27,22 @@ static class Inject
 
     /// <summary>Auto Refresh (generic, any page, idle until switched on for the tab) and, only when <paramref name="totalmobile"/>
     /// is true, Job Alert and Total Filters.</summary>
-    public static string TotalmobileBundle(string storeJson, bool totalmobile = true)
+    public static string PageBundle(string storeJson, bool ordersExtras = true)
     {
         var sb = new StringBuilder();
         sb.Append("(function(){ if (!/^https?:$/.test(location.protocol) || window.__lbTm) return; window.__lbTm = true;\n");
         sb.Append(Resource("inject/shim.js").Replace("__LB_STORE__", storeJson)).Append('\n');
         // Auto Refresh 1.1.1
+#if STANDARD
+        foreach (var f in new[] { "ar/diagnostics.js", "ar/locate-refresh.js" }) sb.Append(Isolated(Resource("inject/" + f)));
+#else
         foreach (var f in new[] { "ar/diagnostics.js", "ar/locate-refresh.js", "ar/book-appt.js", "ar/filter-snapshot.js" }) sb.Append(Isolated(Resource("inject/" + f)));
+#endif
         sb.Append(Isolated(Resource("inject/ar/content.js")));
         sb.Append(Resource("inject/ar/page-hook.js")).Append('\n');
         var css = Resource("inject/ar/content.css");
 #if !STANDARD
-        if (totalmobile)
+        if (ordersExtras)
         {
             // Job Alert 1.2.0 (runs at document_idle in Chrome; its own code waits for DOMContentLoaded)
             sb.Append(Isolated(Resource("inject/ja/detect.js")));

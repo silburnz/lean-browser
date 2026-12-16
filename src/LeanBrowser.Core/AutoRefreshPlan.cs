@@ -37,13 +37,13 @@ public sealed class AutoRefreshOptions
         s.Set(k + "fb", FallbackReload); s.Set(k + "pick", PickedButtonJson); s.Set(k + "pickLabel", PickedLabel);
     }
 
-    public static AutoRefreshOptions LoadFor(KeyValueStore s, string site, bool looksLikeTotalmobile)
+    public static AutoRefreshOptions LoadFor(KeyValueStore s, string site, bool looksLikeOrdersScreen)
     {
         var k = "ar." + site + ".";
         var o = new AutoRefreshOptions
         {
             IntervalSec = Math.Max(1, s.GetInt(k + "sec", 30)),
-            Mode = (RefreshMode)Math.Min(3, Math.Max(0, s.GetInt(k + "mode", looksLikeTotalmobile ? 0 : 3))),
+            Mode = (RefreshMode)Math.Min(3, Math.Max(0, s.GetInt(k + "mode", looksLikeOrdersScreen ? 0 : 3))),
             JitterPct = s.GetInt(k + "jit", 0), OnlyWhenBackground = s.GetBool(k + "bg", false), FallbackReload = s.GetBool(k + "fb", false),
             PickedButtonJson = s.Get(k + "pick", ""), PickedLabel = s.Get(k + "pickLabel", ""),
         };

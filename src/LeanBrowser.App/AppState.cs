@@ -37,9 +37,9 @@ static class AppState
     public static string SearchEngine { get => Settings.Get("search.engine", "duckduckgo"); set { Settings.Set("search.engine", value); SaveSettings(); } }
     public static bool ImagesMode { get => Settings.GetBool("search.images", false); set { Settings.Set("search.images", value); SaveSettings(); } }
     public static string ReverseImageEngine { get => Settings.Get("search.reverse", "lens"); set { Settings.Set("search.reverse", value); SaveSettings(); } }
-    public static bool BookApptNewWindow { get => Settings.GetBool("ar.bookApptNewWindow", true); set { Settings.Set("ar.bookApptNewWindow", value); SaveSettings(); } }
+    public static bool ApptLinkNewWindow { get => Settings.GetBool("ar.apptLinkNewWindow", true); set { Settings.Set("ar.apptLinkNewWindow", value); SaveSettings(); } }
     public static bool ShowDislikes { get => Settings.GetBool("ryd.enabled", true); set { Settings.Set("ryd.enabled", value); SaveSettings(); } }
-    public static bool TotalmobileFeatures { get => Settings.GetBool("tm.enabled", true); set { Settings.Set("tm.enabled", value); SaveSettings(); } }
+    public static bool PageScriptsEnabled { get => Settings.GetBool("tm.enabled", true); set { Settings.Set("tm.enabled", value); SaveSettings(); } }
 
     /// <summary>Runs an action on every tab of every window (UI thread).</summary>
     public static IEnumerable<CefTab> AllCefTabs() => Windows.SelectMany(w => w.CefTabs);

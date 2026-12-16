@@ -24,7 +24,7 @@ sealed class AutoRefreshController
 
     public string Site => SiteRules.KeyFor(_tab.Url);
 
-    public void LoadSiteOptions(bool looksLikeTotalmobile) => Options = AutoRefreshOptions.LoadFor(AppState.Settings, Site, looksLikeTotalmobile);
+    public void LoadSiteOptions(bool looksLikeOrdersScreen) => Options = AutoRefreshOptions.LoadFor(AppState.Settings, Site, looksLikeOrdersScreen);
 
     public void Start()
     {
@@ -76,7 +76,7 @@ sealed class AutoRefreshController
             {
                 var n = d.TryGetValue("name", out var nn) ? nn?.ToString() ?? name : name;
                 // Belt and braces: the page script already refuses these, but never report success for a forbidden label.
-                if (TotalmobileSafety.IsForbidden(n)) { Status = "Refused a booking control"; Problem = true; Stop(); return; }
+                if (ClickSafety.IsForbidden(n)) { Status = "Refused a booking control"; Problem = true; Stop(); return; }
                 Status = "Clicked " + n + " at " + DateTime.Now.ToString("HH:mm:ss"); Problem = false; Diag.Log("autorefresh", Site + ": clicked " + n, DiagLevel.Ok); return;
             }
             if (d.TryGetValue("reason", out var r) && r is string rs && rs != "not-found") reason = rs;
@@ -102,7 +102,9 @@ sealed class AutoRefreshForm : Form
     readonly NumericUpDown _jitter = new() { Minimum = 0, Maximum = 50, Width = 60 };
     readonly CheckBox _bgOnly = new() { Text = "Only refresh while this tab is in the background", AutoSize = true };
     readonly CheckBox _fallback = new() { Text = "If the button can't be found, reload the page instead", AutoSize = true };
-    readonly CheckBox _bookAppt = new() { Text = "When I click Book Appt, open it in a new window", AutoSize = true };
+#if !STANDARD
+    readonly CheckBox _apptLink = new() { Text = "When I click Book Appt, open it in a new window", AutoSize = true };
+#endif
     readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
     readonly Button _start = new() { Text = "Start", AutoSize = true };
     readonly Button _stop = new() { Text = "Stop", AutoSize = true };
@@ -124,8 +126,17 @@ sealed class AutoRefreshForm : Form
         flow.Controls.Add(new Label { Text = "How to refresh:", AutoSize = true, Margin = new Padding(3, 8, 3, 0) });
         flow.Controls.AddRange(new Control[] { _search, _refresh, Row(_picked, _pick), _reload });
         flow.Controls.Add(Row(new Label { Text = "Random jitter +/- %", AutoSize = true, Anchor = AnchorStyles.Left }, _jitter));
-        flow.Controls.AddRange(new Control[] { _bgOnly, _fallback, _bookAppt });
-        flow.Controls.Add(new Label { Text = "Never clicks Book Appt, Allocate, Release, Save Order or Assign.", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, 6, 3, 3) });
+        flow.Controls.AddRange(new Control[] { _bgOnly, _fallback
+#if !STANDARD
+            , _apptLink
+#endif
+        });
+        flow.Controls.Add(new Label { Text = "Never clicks " +
+#if STANDARD
+            "booking, allocation or release controls.", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, 6, 3, 3) });
+#else
+            "Book Appt, Allocate, Release, Save Order or Assign.", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, 6, 3, 3) });
+#endif
         flow.Controls.Add(_status);
         flow.Controls.Add(Row(_start, _stop, _diag));
         Controls.Add(flow);
@@ -140,7 +151,10 @@ sealed class AutoRefreshForm : Form
         _picked.Text = o.PickedLabel.Length > 0 ? "Click my picked button: " + o.PickedLabel : "Click a button I pick";
         _picked.Enabled = o.PickedButtonJson.Length > 0;
         _jitter.Value = Math.Max(0, Math.Min(50, o.JitterPct));
-        _bgOnly.Checked = o.OnlyWhenBackground; _fallback.Checked = o.FallbackReload; _bookAppt.Checked = AppState.BookApptNewWindow;
+        _bgOnly.Checked = o.OnlyWhenBackground; _fallback.Checked = o.FallbackReload;
+#if !STANDARD
+        _apptLink.Checked = AppState.ApptLinkNewWindow;
+#endif
 
         _start.Click += (_, _) => { Apply(); _tab.AutoRefresh.Start(); UpdateStatus(); };
         _stop.Click += (_, _) => { _tab.AutoRefresh.Stop(); UpdateStatus(); };
@@ -148,15 +162,23 @@ sealed class AutoRefreshForm : Form
         _diag.Click += (_, _) =>
         {
             var text = "Lean Browser Auto Refresh diagnostics\nSite: " + SiteRules.KeyFor(_tab.Url) + "\nStatus: " + _tab.AutoRefresh.Status +
-                       "\nMode: " + _tab.AutoRefresh.Options.Mode + "\nPicked: " + _tab.AutoRefresh.Options.PickedButtonJson + "\nLast Book Appt diagnostic: " + _tab.LastBookApptDiag;
+                       "\nMode: " + _tab.AutoRefresh.Options.Mode + "\nPicked: " + _tab.AutoRefresh.Options.PickedButtonJson
+#if STANDARD
+                       + ""
+#else
+                       + "\nLast Book Appt diagnostic: " + _tab.LastApptLinkDiag
+#endif
+            ;
             try { Clipboard.SetText(text); _status.Text = "Diagnostics copied (order numbers etc. are redacted by the page script)."; } catch { }
         };
-        _bookAppt.CheckedChanged += (_, _) =>
+#if !STANDARD
+        _apptLink.CheckedChanged += (_, _) =>
         {
-            AppState.BookApptNewWindow = _bookAppt.Checked;
-            var js = "window.__lb && window.__lb.storageChanged({bookApptNewWindow:{newValue:" + (_bookAppt.Checked ? "true" : "false") + "}});";
+            AppState.ApptLinkNewWindow = _apptLink.Checked;
+            var js = "window.__lb && window.__lb.storageChanged({apptLinkNewWindow:{newValue:" + (_apptLink.Checked ? "true" : "false") + "}});";
             foreach (var t in AppState.AllCefTabs()) t.RunInAllFrames(js);
         };
+#endif
         _tab.PickFinished += OnPicked;
         _tab.AutoRefresh.Changed += OnChanged;
         FormClosed += (_, _) => { _tab.PickFinished -= OnPicked; _tab.AutoRefresh.Changed -= OnChanged; };

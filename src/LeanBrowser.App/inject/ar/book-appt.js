@@ -101,7 +101,7 @@
     return tidy(el.innerText || el.textContent || '');
   }
 
-  function isBookApptControl(el, hints) {
+  function isApptLinkControl(el, hints) {
     if (!el || !el.tagName) return false;
     var tag = el.tagName.toLowerCase();
     var okTag = tag === 'a' || tag === 'button' || tag === 'input' || (el.getAttribute && el.getAttribute('role') === 'button');
@@ -119,11 +119,11 @@
     return cell === cellAt(cell.parentElement, idx) || (cell.cellIndex === idx);
   }
 
-  function findBookApptFromEvent(target, doc) {
+  function findApptLinkFromEvent(target, doc) {
     if (!target) return null;
     var n = target;
     for (var i = 0; i < 6 && n; i++) {
-      if (isBookApptControl(n, { requireColumn: false })) {
+      if (isApptLinkControl(n, { requireColumn: false })) {
         var cell = n.closest && n.closest('td, th');
         var table = cell && cell.closest && cell.closest('table');
         if (table) {
@@ -364,8 +364,8 @@
 
   var api = {
     findBookTables: findBookTables,
-    isBookApptControl: isBookApptControl,
-    findBookApptFromEvent: findBookApptFromEvent,
+    isApptLinkControl: isApptLinkControl,
+    findApptLinkFromEvent: findApptLinkFromEvent,
     extractUrl: extractUrl,
     classify: classify,
     resolveUrl: resolveUrl,
@@ -382,6 +382,6 @@
     ngClickOf: ngClickOf,
   };
 
-  root.ARBookAppt = api;
+  root.ARApptLink = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

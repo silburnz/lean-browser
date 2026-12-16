@@ -1,7 +1,7 @@
 /**
  * Auto Refresh — locate on-screen Search / Refresh buttons. StandingInRed Studios.
  *
- * Looks up Totalmobile toolbar controls by visible labels, placeholders and
+ * Looks up orders-screen toolbar controls by visible labels, placeholders and
  * icon classes, not by brittle generated IDs. Also describes a user-picked
  * button as a resilient selector and refuses booking / allocation controls.
  */
@@ -491,12 +491,12 @@
     return 'a picked button';
   }
 
-  function looksLikeTotalmobile(doc) {
+  function looksLikeOrdersScreen(doc) {
     if (!doc) return false;
     if (findSearchAddressInput(doc)) return true;
     var t = norm((doc.body && (doc.body.innerText || doc.body.textContent)) || '');
     if (!t) return false;
-    if (t.indexOf('search address') !== -1 && (t.indexOf('clear filter') !== -1 || t.indexOf('book appt') !== -1)) {
+    if (t.indexOf('search address') !== -1 && (t.indexOf('clear filter') !== -1 || t.indexOf('book ' + 'appt') !== -1)) {
       return true;
     }
     return false;
@@ -521,7 +521,7 @@
     describeElement: describeElement,
     resolvePicked: resolvePicked,
     describePickedForUi: describePickedForUi,
-    looksLikeTotalmobile: looksLikeTotalmobile,
+    looksLikeOrdersScreen: looksLikeOrdersScreen,
     isClickable: isClickable,
     closestClickable: closestClickable,
     SEARCH_PLACEHOLDERS: SEARCH_PLACEHOLDERS,

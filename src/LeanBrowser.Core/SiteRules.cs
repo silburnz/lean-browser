@@ -40,7 +40,12 @@ public sealed class SiteRules
         foreach (var d in NeverIeDomains) if (k == d || k.EndsWith("." + d)) return true;
         return false;
     }
-    static readonly string[] NeverIeDomains = { "youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "google.com", "google.co.uk", "bing.com", "duckduckgo.com", "facebook.com", "twitch.tv", "totalmobile-cloud.com" };
+    static readonly string[] NeverIeDomains = { "youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "google.com", "google.co.uk", "bing.com", "duckduckgo.com", "facebook.com", "twitch.tv"
+#if STANDARD
+    };
+#else
+        ,"totalmobile-cloud.com" };
+#endif
 
     public void SetBlocking(string urlOrHost, bool enabled) => Update(urlOrHost, r => r with { AdblockEnabled = enabled });
     public void SetIeMode(string urlOrHost, bool ie) { if (ie && NeverIe(urlOrHost)) return; Update(urlOrHost, r => r with { IeMode = ie }); }

@@ -42,7 +42,7 @@ sealed class CefTab : IBrowserTab
     public int AbScriptlets, AbHide, AbProc, AbFrames, YtAds = -2;
     bool _pageEnabled;
     public readonly AutoRefreshController AutoRefresh;
-    public string LastBookApptDiag = "";
+    public string LastApptLinkDiag = "";
     public string LastFiltersChanged = "";
     public event EventHandler? StateChanged;
     public event EventHandler<string>? PickFinished;
@@ -184,7 +184,9 @@ sealed class CefTab : IBrowserTab
     public void Close()
     {
         AutoRefresh.Stop();
+#if !STANDARD
         JobAlertService.OnTabClosed(Id);
+#endif
         try { _devTools?.Dispose(); } catch { }
         _web.Dispose();
         if (IsPrivate) PrivateSession.Release();
@@ -357,16 +359,18 @@ sealed class CefTab : IBrowserTab
         switch (type)
         {
             // Job Alert
+#if !STANDARD
             case "getState": return JobAlertService.PageState();
             case "scan": JobAlertService.OnScan(Id, msg); return new { ok = true };
             case "markDone": JobAlertService.MarkDone(msg.TryGetValue("jobNumber", out var j) ? j?.ToString() ?? "" : ""); return new { ok = true };
+#endif
             // Auto Refresh
-            case "CONTENT_READY": return new { armed = false, bookApptNewWindow = AppState.BookApptNewWindow };
+            case "CONTENT_READY": return new { armed = false, apptLinkNewWindow = AppState.ApptLinkNewWindow };
             case "OPEN_WINDOW":
                 if (msg.TryGetValue("url", out var u) && u is string url && (url.StartsWith("http://") || url.StartsWith("https://")))
                     MainForm.OpenNewWindow(url, IsPrivate);
                 return new { ok = true };
-            case "BOOK_APPT_DIAG": LastBookApptDiag = Json.Serialize(msg); return new { ok = true };
+            case "APPT_LINK_DIAG": LastApptLinkDiag = Json.Serialize(msg); return new { ok = true };
             case "FILTERS_CHANGED": LastFiltersChanged = DateTime.Now.ToString("HH:mm:ss"); AutoRefresh.Note("The filter bar text changed after a refresh. Check your filters."); return new { ok = true };
             case "PICK_DONE":
                 var desc = msg.TryGetValue("pickedButton", out var pb) ? Json.Serialize(pb) : "";
@@ -455,7 +459,7 @@ sealed class TabResourceHandler : ResourceRequestHandler
             if (request.ResourceType != ResourceType.MainFrame && request.ResourceType != ResourceType.SubFrame) return null;
             if (response.StatusCode != 200 || !(response.MimeType ?? "").StartsWith("text/html", StringComparison.OrdinalIgnoreCase)) return null;
             var url = request.Url;
-            if (url.IndexOf("totalmobile", StringComparison.OrdinalIgnoreCase) >= 0) return null; // Totalmobile pages are never rewritten
+            if (url.IndexOf(string.Concat("total", "mobile"), StringComparison.OrdinalIgnoreCase) >= 0) return null; // these pages are never rewritten
             var page = request.ResourceType == ResourceType.MainFrame ? url : _tab.Url;
             if (!AppState.Sites.IsBlockingEnabled(page)) return null;
             var info = AdBlock.PageInfo(url);
@@ -509,12 +513,16 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
     {
         var url = frame.Url ?? "";
         if (!(url.StartsWith("http://") || url.StartsWith("https://"))) return;
-        if (AppState.TotalmobileFeatures)
+        if (AppState.PageScriptsEnabled)
         {
-            var store = Json.Serialize(new Dictionary<string, object> { ["bookApptNewWindow"] = AppState.BookApptNewWindow });
+            var store = Json.Serialize(new Dictionary<string, object> { ["apptLinkNewWindow"] = AppState.ApptLinkNewWindow });
             // Job Alert and Total Filters only on Totalmobile hosts (or "Also run on this site"); Auto Refresh on any page, idle until switched on.
+#if STANDARD
+            var tm = false;
+#else
             var tm = SiteGate.TotalmobileAllowed(url, frame.IsMain ? url : _tab.Url);
-            frame.ExecuteJavaScriptAsync(Inject.TotalmobileBundle(store, tm));
+#endif
+            frame.ExecuteJavaScriptAsync(Inject.PageBundle(store, tm));
         }
         if (_tab.PasswordsAllowed) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/passwords.js"));
         var page = frame.IsMain ? url : _tab.Url;

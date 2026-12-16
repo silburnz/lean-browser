@@ -43,7 +43,9 @@ static class Program
         }
 
         AdBlock.StartBackgroundUpdate();
+#if !STANDARD
         JobAlertService.Start();
+#endif
 
         var startUrls = args.Where(a => !a.StartsWith("--")).ToList();
         var first = new MainForm(isPrivate: args.Contains("--private"));
@@ -52,7 +54,9 @@ static class Program
         Application.Run(new MultiWindowContext(first));
 
         AppState.SaveHistory();
+#if !STANDARD
         JobAlertService.Stop();
+#endif
         Cef.Shutdown();
         Diag.Log("startup", "Lean Browser closed");
         return 0;

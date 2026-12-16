@@ -7,7 +7,7 @@ namespace LeanBrowser.Core;
 /// Merges the deny lists from Auto Refresh (lib/locate-refresh.js UNSAFE_RE) and Total Filters (lib/safety.js DANGER).
 /// The same patterns are shipped into the injected page scripts; this copy lets C# double-check and be unit-tested.
 /// </summary>
-public static class TotalmobileSafety
+public static class ClickSafety
 {
     static readonly Regex Danger = new(
         @"\b(bookings?|booked|book\b|book\s*appt|book\s*appointment|allocat(?:e|ed|ion|ing)|manual\s+allocation|reassign|assign(?:ment|ed)?|release(?:d)?|save[ -]?order|save[ -]?job|submit[ -]?order|confirm[ -]?booking)\b",

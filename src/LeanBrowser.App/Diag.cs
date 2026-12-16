@@ -32,7 +32,13 @@ static class Diag
             Log("startup", "OS " + Environment.OSVersion.VersionString + ", .NET CLR " + Environment.Version + ", " + Environment.ProcessorCount + " CPUs");
             Log("startup", "paths: app " + AppDomain.CurrentDomain.BaseDirectory + ", data " + AppPaths.Root);
             Log("settings", "settings loaded: " + Count(AppPaths.Settings) + " setting(s), site rules " + AppState.Sites.All.Count + ", bookmarks " + AppState.Bookmarks.Items.Count +
-                "; search engine " + AppState.SearchEngine + ", images mode " + OnOff(AppState.ImagesMode) + ", Totalmobile features " + OnOff(AppState.TotalmobileFeatures) + ", YouTube dislikes " + OnOff(AppState.ShowDislikes));
+                "; search engine " + AppState.SearchEngine + ", images mode " + OnOff(AppState.ImagesMode) + ", " +
+#if STANDARD
+                "page scripts "
+#else
+                "Totalmobile features "
+#endif
+                + OnOff(AppState.PageScriptsEnabled) + ", YouTube dislikes " + OnOff(AppState.ShowDislikes));
         }
         catch (Exception ex) { Log("startup", "startup info failed: " + ex.Message, DiagLevel.Warn); }
     }

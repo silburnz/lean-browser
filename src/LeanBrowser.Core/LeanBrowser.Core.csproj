@@ -10,4 +10,11 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
+  <PropertyGroup>
+    <Edition Condition="'$(Edition)' == ''">Total</Edition>
+    <DefineConstants Condition="'$(Edition)' == 'Standard'">$(DefineConstants);STANDARD</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Edition)' == 'Standard'">
+    <Compile Remove="JobAlertDetect.cs;JobAlertTracker.cs" />
+  </ItemGroup>
 </Project>

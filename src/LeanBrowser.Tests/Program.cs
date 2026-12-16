@@ -2,7 +2,7 @@ using LeanBrowser.App;
 using LeanBrowser.Core;
 if (args.Length == 2 && args[0] == "--dump-bundle")
 {
-    File.WriteAllText(args[1], LeanBrowser.App.Inject.TotalmobileBundle("{\"bookApptNewWindow\":true}"));
+    File.WriteAllText(args[1], LeanBrowser.App.Inject.PageBundle("{\"apptLinkNewWindow\":true}"));
     Console.WriteLine("bundle written: " + new FileInfo(args[1]).Length + " bytes");
     return 0;
 }
@@ -49,9 +49,9 @@ Console.WriteLine("Bookmarks");
 Console.WriteLine("Totalmobile safety (never Book / Allocate / Release)");
 {
     foreach (var t in new[] { "Book Appt", "Book", "Book Appointment", "Allocate", "Manual Allocation", "Release", "Book and Release", "Save Order", "Assign", "Confirm booking" })
-        Check(TotalmobileSafety.IsForbidden(t), "forbidden: " + t);
+        Check(ClickSafety.IsForbidden(t), "forbidden: " + t);
     foreach (var t in new[] { "Search", "Refresh", "Filter", "OK", "Cancel", "Reset", "Search Address" })
-        Check(!TotalmobileSafety.IsForbidden(t), "allowed: " + t);
+        Check(!ClickSafety.IsForbidden(t), "allowed: " + t);
 }
 
 Console.WriteLine("Job Alert detection (port of detect.js)");

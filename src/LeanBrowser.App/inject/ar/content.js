@@ -9,7 +9,7 @@ let armTimer = null;
 let tickTimer = null;
 let lastTypeAt = 0;
 let pickActive = false;
-let bookApptNewWindow = true;
+let apptLinkNewWindow = true;
 let lastStatus = null;
 
 const TYPING_GRACE_MS = 1500;
@@ -20,7 +20,7 @@ function locate() {
 }
 
 function bookApi() {
-  return globalThis.ARBookAppt;
+  return globalThis.ARApptLink;
 }
 
 function snapApi() {
@@ -164,7 +164,7 @@ function performClickRefresh(msg) {
     clicked: true,
     name: found.name,
     filterSnapshot: before,
-    looksLikeTotalmobile: !!(loc && loc.looksLikeTotalmobile(document)),
+    looksLikeOrdersScreen: !!(loc && loc.looksLikeOrdersScreen(document)),
   };
 }
 
@@ -222,13 +222,13 @@ function probeMainWorld(el) {
   }
 }
 
-function handleBookApptClick(event) {
+function handleApptLinkClick(event) {
   if (pickActive) return;
-  if (!bookApptNewWindow) return;
+  if (!apptLinkNewWindow) return;
   if (!event.isTrusted) return;
   const api = bookApi();
   if (!api) return;
-  const el = api.findBookApptFromEvent(event.target, document);
+  const el = api.findApptLinkFromEvent(event.target, document);
   if (!el) return;
 
   const diag = diagApi() ? diagApi().snapshotElement(el, location.href) : null;
@@ -259,7 +259,7 @@ function handleBookApptClick(event) {
 
   if (!url) {
     const linkHrefs = (fromRow.links || []).map((href) => (diagApi() ? diagApi().redactUrl(href, location.href) : href));
-    send('BOOK_APPT_DIAG', {
+    send('APPT_LINK_DIAG', {
       result: 'no-id',
       intercepted: false,
       ngClick: diagApi() ? diagApi().redact(ngClick) : ngClick,
@@ -300,7 +300,7 @@ document.addEventListener(
       finishPick(target);
       return;
     }
-    handleBookApptClick(event);
+    handleApptLinkClick(event);
   },
   true,
 );
@@ -316,7 +316,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || !msg.type) return;
   if (msg.type === 'ARM' && msg.nextRefreshAt) {
     arm(msg.nextRefreshAt);
-    if (msg.bookApptNewWindow != null) bookApptNewWindow = !!msg.bookApptNewWindow;
+    if (msg.apptLinkNewWindow != null) apptLinkNewWindow = !!msg.apptLinkNewWindow;
   } else if (msg.type === 'DISARM') {
     clearTimers();
   } else if (msg.type === 'CLICK_REFRESH') {
@@ -330,15 +330,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     cancelPickMode('cancelled');
     sendResponse({ ok: true });
     return true;
-  } else if (msg.type === 'SET_BOOK_APPT') {
-    bookApptNewWindow = msg.enabled !== false;
+  } else if (msg.type === 'SET_APPT_LINK') {
+    apptLinkNewWindow = msg.enabled !== false;
     sendResponse({ ok: true });
     return true;
   } else if (msg.type === 'PROBE') {
     const loc = locate();
     sendResponse({
       ok: true,
-      looksLikeTotalmobile: !!(loc && loc.looksLikeTotalmobile(document)),
+      looksLikeOrdersScreen: !!(loc && loc.looksLikeOrdersScreen(document)),
       hasSearch: !!(loc && loc.findSearchButton(document)),
       hasRefresh: !!(loc && loc.findRefreshButton(document)),
     });
@@ -348,22 +348,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (changes.bookApptNewWindow) {
-    bookApptNewWindow = changes.bookApptNewWindow.newValue !== false;
+  if (changes.apptLinkNewWindow) {
+    apptLinkNewWindow = changes.apptLinkNewWindow.newValue !== false;
   }
 });
 
 send('CONTENT_READY')
   .then((res) => {
     if (res && res.armed && res.nextRefreshAt) arm(res.nextRefreshAt);
-    if (res && res.bookApptNewWindow != null) bookApptNewWindow = !!res.bookApptNewWindow;
+    if (res && res.apptLinkNewWindow != null) apptLinkNewWindow = !!res.apptLinkNewWindow;
   })
   .catch(() => {});
 
 try {
-  chrome.storage.local.get('bookApptNewWindow').then((data) => {
-    if (Object.prototype.hasOwnProperty.call(data, 'bookApptNewWindow')) {
-      bookApptNewWindow = data.bookApptNewWindow !== false;
+  chrome.storage.local.get('apptLinkNewWindow').then((data) => {
+    if (Object.prototype.hasOwnProperty.call(data, 'apptLinkNewWindow')) {
+      apptLinkNewWindow = data.apptLinkNewWindow !== false;
     }
   }).catch(() => {});
 } catch (_) {

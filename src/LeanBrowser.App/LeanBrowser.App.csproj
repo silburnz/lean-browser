@@ -18,7 +18,9 @@
     <Version>0.4.0</Version>
     <ApplicationIcon>lean-browser.ico</ApplicationIcon>
     <Product>Lean Browser</Product>
-    <AssemblyTitle>Lean Browser</AssemblyTitle>
+    <AssemblyTitle Condition="'$(Edition)' != 'Standard'">Lean Browser Total</AssemblyTitle>
+    <AssemblyTitle Condition="'$(Edition)' == 'Standard'">Lean Browser</AssemblyTitle>
+    <Product Condition="'$(Edition)' != 'Standard'">Lean Browser Total</Product>
     <Company>StandingInRed Studios</Company>
     <Description>Lean Browser - small Windows browser on embedded Chromium (CEF)</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -29,7 +31,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="CefSharp.WinForms" Version="158.0.70" />
-    <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" />
+    <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" AdditionalProperties="Edition=$(Edition)" />
     <!-- Self-hosted CEF helpers: LeanBrowser.exe runs the subprocess entry point itself, so CefSharp.BrowserSubprocess.exe isn't needed. -->
     <Reference Include="CefSharp.BrowserSubprocess.Core">
       <HintPath>$(NuGetPackageRoot)cefsharp.common/158.0.70/CefSharp/x86/CefSharp.BrowserSubprocess.Core.dll</HintPath>
@@ -52,4 +54,13 @@
   <Target Name="DropCefSharpSubprocessExe" AfterTargets="Build">
     <Delete Files="$(OutDir)CefSharp.BrowserSubprocess.exe;$(OutDir)CefSharp.BrowserSubprocess.pdb" />
   </Target>
+  <!-- Edition: Total (default, everything) or Standard (-p:Edition=Standard: no Totalmobile code or scripts). -->
+  <PropertyGroup>
+    <Edition Condition="'$(Edition)' == ''">Total</Edition>
+    <DefineConstants Condition="'$(Edition)' == 'Standard'">$(DefineConstants);STANDARD</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Edition)' == 'Standard'">
+    <Compile Remove="JobAlertForm.cs;JobAlertService.cs;SiteGate.cs" />
+    <EmbeddedResource Remove="inject/ja/**;inject/tf/**;inject/ar/book-appt.js;inject/ar/filter-snapshot.js" />
+  </ItemGroup>
 </Project>

@@ -10,7 +10,22 @@ StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CE
 
 It contains no Microsoft or Google telemetry code paths: there is no crash reporter, sync, sign-in, Safe Browsing, spell-check downloads, translate or search suggestions.
 
-**Keep this repo local.** It contains Totalmobile-related code: never push it, and commit by explicit path only.
+This repository is **private** on GitHub. The Total edition contains Totalmobile-related code, so keep it private and commit by explicit path only. Never commit NVR addresses, credentials, `release/` output or anything from outside this folder.
+
+## Editions
+- **Lean Browser** (standard): no Totalmobile code or scripts at all. Job Alert, Total Filters and the Book Appt diagnostics are compiled out (`-p:Edition=Standard`); Auto Refresh stays as a generic page tool.
+- **Lean Browser Total**: everything, including Job Alert and Total Filters (`-p:Edition=Total`, the default).
+- Both use the same data folder, `%LOCALAPPDATA%\LeanBrowser`, so settings, bookmarks and saved logins are shared. They install side by side to `%LOCALAPPDATA%\Programs\Lean Browser` and `%LOCALAPPDATA%\Programs\Lean Browser Total`.
+
+## Installers
+`installer/build-installers.sh 0.4.0` builds both editions and runs NSIS (`makensis`) to produce `release/installers/LeanBrowser-Setup-0.4.0.exe` and `LeanBrowserTotal-Setup-0.4.0.exe`. They are per-user (no admin), add Start menu shortcuts and an optional desktop shortcut, close a running Lean Browser before an in-place upgrade, offer "Launch now" at the end, and register an uninstaller that asks whether to keep or remove the user data (kept by default). No telemetry and no Microsoft components are added.
+
+## Also new in 0.4.0
+- **One process group:** CEF helper processes run from `LeanBrowser.exe` itself (no `CefSharp.BrowserSubprocess.exe`), the exe is described as "Lean Browser", and the main process sits in a Windows Job Object that ends every helper when the browser closes. Apps the browser opens (Explorer, Notepad, VPN clients, Edge, mpv) break away from the job and keep running. Diagnostics shows the job status and per-process CPU and memory.
+- **Themes:** Menu > Theme: System, Light, Dark or Ledger. Applies live, is remembered, and themes the title bar. Only the browser UI is themed, never web pages.
+- **Play in player:** on YouTube live streams, premieres or "can't play this video" pages a "Play in player" button opens the stream in mpv (with yt-dlp, best up to 1080p). The first use downloads portable mpv and yt-dlp from their GitHub releases into `%LOCALAPPDATA%\LeanBrowser\player` and checks their SHA-256 hashes; nothing is downloaded until you click.
+- **Lower CPU:** ad-blocking and dislike observers are debounced, the ad-block observer sleeps once a page is idle, the dislikes observer runs only on watch and Shorts pages, and Chromium's own throttling of hidden and background tabs is back on.
+- **Totalmobile-only gate (Total edition):** Job Alert and Total Filters inject only on `*.totalmobile-cloud.com`, `*.totalmobile.co.uk` and `*.totalmobile.com`, plus any site you add with "Also run Job Alert and Total Filters on this site". Auto Refresh stays idle until you switch it on for a tab.
 
 ## New in 0.4.0: password manager
 - **Sign in** button on the toolbar. Saved logins stay locked until you sign in with your Windows account: the Windows credential prompt for the current user, then a check of the password with Windows (LogonUser). If the account has no password, or Windows refuses the password check because of a PIN-only or Microsoft-account setup, a successful Windows prompt for the current user is accepted. Every attempt and outcome is logged, never the credentials. The menu also has **Sign out** and auto-lock after N idle minutes (off by default).
