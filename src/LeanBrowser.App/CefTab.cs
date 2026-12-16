@@ -22,6 +22,22 @@ interface IBrowserTab
     event EventHandler? StateChanged;
 }
 
+/// <summary>Test hook only (--ui-preview, used to screenshot the header under Wine on the build box, where CEF windows don't run):
+/// a placeholder tab with no engine.</summary>
+sealed class PreviewTab : IBrowserTab
+{
+    readonly Label _view;
+    public PreviewTab(string url, bool priv) { Url = url; IsPrivate = priv; _view = new Label { Dock = DockStyle.Fill, Text = "  (preview: " + url + ")", TextAlign = ContentAlignment.MiddleCenter, BackColor = Color.White }; }
+    public Control View => _view;
+    public string Url { get; private set; }
+    public string Title => NewTabPage.IsNewTab(Url) ? "New tab" : HostPatterns.HostOf(Url) is var h && h.Length > 0 ? char.ToUpperInvariant(h[0]) + h.Substring(1) + " - page title" : Url;
+    public bool IsIeMode => false;
+    public bool IsPrivate { get; }
+    public void Navigate(string url) { Url = url; StateChanged?.Invoke(this, EventArgs.Empty); }
+    public void GoBack() { } public void GoForward() { } public void Reload() { } public void Close() { _view.Dispose(); }
+    public event EventHandler? StateChanged;
+}
+
 /// <summary>Normal or private tab on embedded Chromium (CEF via CefSharp).</summary>
 sealed class CefTab : IBrowserTab
 {
@@ -133,6 +149,22 @@ sealed class CefTab : IBrowserTab
         catch (Exception ex) { Diag.Log("tabs", "couldn't mark tab visibility: " + ex.Message, DiagLevel.Warn); }
     }
 
+    /// <summary>What a strict bot-protection site sees: UA, client-hint brands, webdriver, CefSharp globals, cookies. Read-only property reads.</summary>
+    async void LogFingerprint(IFrame frame, string url, int status)
+    {
+        try
+        {
+            const string js = "(async function(){var d=navigator.userAgentData,b=d?d.brands.map(function(x){return x.brand+' '+x.version}).join(', '):'none';" +
+                "var hi={};try{hi=d?await d.getHighEntropyValues(['platform','platformVersion','architecture','bitness','uaFullVersion']):{}}catch(e){}" +
+                "" +
+                "return 'ua='+navigator.userAgent+' | brands='+b+' | platform='+(hi.platform||'')+' '+(hi.platformVersion||'')+' '+(hi.architecture||'')+' '+(hi.bitness||'')+' | webdriver='+navigator.webdriver+" +
+                "' | CefSharp global='+(typeof window.CefSharp!=='undefined'||typeof window.cefSharp!=='undefined')+' | cookies='+navigator.cookieEnabled})()";
+            var r = await frame.EvaluateScriptAsPromiseAsync("return " + js + ";", TimeSpan.FromSeconds(10), Inject.BridgeName);
+            Diag.Log("compat", BotProtection.StrictSiteOf(url) + ": page loaded (HTTP " + status + ") " + (r.Success ? r.Result as string : "fingerprint check failed: " + r.Message));
+        }
+        catch (Exception ex) { Diag.Log("compat", "fingerprint check failed: " + ex.Message, DiagLevel.Warn); }
+    }
+
     public CefTab(MainForm owner, string url, bool isPrivate)
     {
         _owner = owner; IsPrivate = isPrivate; _url = url;
@@ -142,6 +174,12 @@ sealed class CefTab : IBrowserTab
         _web.LifeSpanHandler = new TabLifeSpanHandler(this);
         _web.RenderProcessMessageHandler = new TabRenderHandler(this);
         _web.MenuHandler = new TabMenuHandler(this);
+        _web.KeyboardHandler = new TabKeyHandler(this);
+        _web.FindHandler = new TabFindHandler(this);
+        _web.JavascriptObjectRepository.Settings.JavascriptBindingApiGlobalObjectName = Inject.BridgeName; // no window.CefSharp
+        ZoomPercent = AppState.DefaultZoom;
+        _web.IsBrowserInitializedChanged += (_, _) => ApplyZoom();
+        _web.FrameLoadStart += (_, e) => { if (e.Frame.IsMain) ApplyZoom(); };
         _web.LoadError += (_, e) =>
         {
             if (e.ErrorCode == CefErrorCode.Aborted) return; // normal when a load is replaced by another
@@ -149,6 +187,7 @@ sealed class CefTab : IBrowserTab
         };
         _web.FrameLoadEnd += (_, e) =>
         {
+            if (e.Frame.IsMain && BotProtection.IsStrictSite(e.Url)) LogFingerprint(e.Frame, e.Url, e.HttpStatusCode);
             if (!e.Frame.IsMain || !e.Url.StartsWith("http")) return;
             if (!AppState.Sites.IsBlockingEnabled(e.Url)) { Diag.Log("adblock", "Shield off for this site: " + e.Url); return; }
             var blocked = BlockedCount;
@@ -165,12 +204,62 @@ sealed class CefTab : IBrowserTab
         _web.LoadingStateChanged += (_, e) =>
         {
             CanGoBack = e.CanGoBack; CanGoForward = e.CanGoForward; IsLoading = e.IsLoading;
-            if (!e.IsLoading && !IsPrivate) UI(() => AppState.AddHistory(_url, _title));
+            if (!e.IsLoading && !IsPrivate) UI(() => { AppState.AddHistory(_url, _title); AppState.AddVisit(_url, _title); });
+            if (!e.IsLoading) ApplyZoom();
             UI(Changed);
         };
     }
 
     void Changed() => StateChanged?.Invoke(this, EventArgs.Empty);
+
+    // ----- page zoom: per tab (Neil, Dec 16 2026). A new tab starts at the global default; changes affect only this tab. -----
+    /// <summary>This tab's page zoom in percent.</summary>
+    public int ZoomPercent { get; private set; } = 100;
+
+    /// <summary>Applies this tab's zoom to the engine. Chromium keeps zoom per host internally, so it is re-applied whenever this
+    /// tab loads a page or is selected; that keeps two tabs on the same site at their own zoom.</summary>
+    public void ApplyZoom()
+    {
+        try { if (_web.IsBrowserInitialized && !_web.IsDisposed) _web.GetBrowserHost()?.SetZoomLevel(Scaling.PercentToLevel(ZoomPercent)); } catch { }
+    }
+
+    /// <summary>dir &gt; 0 zooms in a step, dir &lt; 0 out, 0 resets to the global default. Returns the new percent.</summary>
+    public int ChangeZoom(int dir, string how)
+    {
+        var before = ZoomPercent;
+        ZoomPercent = dir == 0 ? AppState.DefaultZoom : Scaling.Step(ZoomPercent, dir);
+        ApplyZoom();
+        if (before != ZoomPercent) Diag.Log("zoom", "tab zoom " + before + "% -> " + ZoomPercent + "% (" + how + ")");
+        UI(Changed);
+        return ZoomPercent;
+    }
+
+    public void SetZoom(int percent, string how)
+    {
+        var before = ZoomPercent; ZoomPercent = Scaling.Clamp(percent); ApplyZoom();
+        if (before != ZoomPercent) Diag.Log("zoom", "tab zoom " + before + "% -> " + ZoomPercent + "% (" + how + ")");
+        UI(Changed);
+    }
+
+    // ----- find in page -----
+    public event Action<int, int>? FindResult;
+    internal void OnFindResult(int count, int active) => UI(() => FindResult?.Invoke(count, active));
+    public void Find(string text, bool forward, bool matchCase, bool findNext)
+    {
+        try
+        {
+            if (!_web.IsBrowserInitialized) return;
+            var host = _web.GetBrowserHost();
+            if (string.IsNullOrEmpty(text)) { host.StopFinding(true); return; }
+            host.Find(text, forward, matchCase, findNext);
+        }
+        catch (Exception ex) { Diag.Log("find", "find failed: " + ex.Message, DiagLevel.Warn); }
+    }
+    public void StopFind() { try { if (_web.IsBrowserInitialized) _web.GetBrowserHost().StopFinding(true); } catch { } }
+
+    // ----- print / PDF -----
+    public void Print() { try { _web.GetBrowserHost().Print(); Diag.Log("print", "print dialog opened"); } catch (Exception ex) { Diag.Log("print", "print failed: " + ex.Message, DiagLevel.Error); } }
+    public Task<bool> SavePdfAsync(string path) => _web.PrintToPdfAsync(path, new PdfPrintSettings { PrintBackground = true });
     internal void UI(Action a)
     {
         if (_web.IsDisposed) return;
@@ -281,6 +370,11 @@ sealed class CefTab : IBrowserTab
                 UI(() => OnPasswordMessage(op, host, user, pass, fr));
             }
             catch { }
+            return;
+        }
+        if ((string)kind == "zoom")
+        {
+            try { int dir = m.TryGetValue("dir", out var dv) && dv != null ? Convert.ToInt32(dv) : 0; if (dir != 0) UI(() => ChangeZoom(dir > 0 ? 1 : -1, "Ctrl+scroll")); } catch { }
             return;
         }
         if ((string)kind == "live")
@@ -420,7 +514,11 @@ sealed class TabRequestHandler : RequestHandler
             _tab.AbVia = ""; _tab.AbHtml = ""; _tab.AbError = ""; _tab.AbScriptlets = 0; _tab.AbHide = 0; _tab.AbProc = 0; _tab.AbFrames = 0; _tab.YtAds = -2;
         }
         var page = frame.IsMain ? request.Url : _tab.Url;
-        if (AppState.Sites.IsBlockingEnabled(page)) _tab.EnsureAdScript(browser, request.Url);
+        if (BotProtection.IsStrictSite(page) || BotProtection.IsChallengeUrl(request.Url))
+        {
+            if (frame.IsMain) { _ = _tab.ResetAdScriptsAsync(); Diag.Log("compat", BotProtection.StrictSiteOf(page) + ": opening with network ad blocking only (no scriptlets, cosmetic script or HTML rewriting); challenge requests are never blocked"); }
+        }
+        else if (AppState.Sites.IsBlockingEnabled(page)) _tab.EnsureAdScript(browser, request.Url);
         else if (frame.IsMain) _ = _tab.ResetAdScriptsAsync();
         return false;
     }
@@ -437,6 +535,7 @@ sealed class TabResourceHandler : ResourceRequestHandler
         var url = request.Url;
         if (!(url.StartsWith("http://") || url.StartsWith("https://") || url.StartsWith("ws://") || url.StartsWith("wss://"))) return CefReturnValue.Continue;
         var page = _tab.Url;
+        if (BotProtection.IsChallengeUrl(url)) return CefReturnValue.Continue; // Cloudflare / Kasada / captcha: never blocked
         if (!AppState.Sites.IsBlockingEnabled(page)) return CefReturnValue.Continue;
         var v = AdBlock.Check(url, page, request.ResourceType);
         if (v.Block)
@@ -450,6 +549,26 @@ sealed class TabResourceHandler : ResourceRequestHandler
         return CefReturnValue.Continue;
     }
 
+    /// <summary>Strict bot-protection sites: log challenge requests and failed (4xx/5xx) requests, path only, so a
+    /// "too many attempts" can be traced in the diagnostics report.</summary>
+    protected override void OnResourceLoadComplete(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, IResponse response, UrlRequestStatus status, long receivedContentLength)
+    {
+        try
+        {
+            var url = request.Url ?? "";
+            var page = request.ResourceType == ResourceType.MainFrame ? url : _tab.Url;
+            if (!BotProtection.IsStrictSite(page)) return;
+            int code = response?.StatusCode ?? 0;
+            bool challenge = BotProtection.IsChallengeUrl(url);
+            if (!challenge && code < 400 && status == UrlRequestStatus.Success) return;
+            var u = new Uri(url);
+            var path = u.AbsolutePath.Length > 70 ? u.AbsolutePath.Substring(0, 70) + "..." : u.AbsolutePath;
+            Diag.Log("compat", BotProtection.StrictSiteOf(page) + ": " + request.Method + " " + u.Host + path + " -> " + code + " " + status + (challenge ? " (challenge)" : "") + " [" + request.ResourceType + "]",
+                code == 429 || code == 403 ? DiagLevel.Warn : DiagLevel.Info);
+        }
+        catch { /* diagnostics only */ }
+    }
+
     /// <summary>Document-start injection that doesn't depend on DevTools: for HTML documents on hosts with scriptlets, our
     /// script element goes in before the page's first script, carrying the page's CSP nonce.</summary>
     protected override IResponseFilter? GetResourceResponseFilter(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, IResponse response)
@@ -461,6 +580,7 @@ sealed class TabResourceHandler : ResourceRequestHandler
             var url = request.Url;
             if (url.IndexOf(string.Concat("total", "mobile"), StringComparison.OrdinalIgnoreCase) >= 0) return null; // these pages are never rewritten
             var page = request.ResourceType == ResourceType.MainFrame ? url : _tab.Url;
+            if (BotProtection.IsStrictSite(page) || BotProtection.IsStrictSite(url) || BotProtection.IsChallengeUrl(url)) return null; // left untouched
             if (!AppState.Sites.IsBlockingEnabled(page)) return null;
             var info = AdBlock.PageInfo(url);
             if (info == null || info.Scriptlets == 0) return null; // only pages with scriptlets need the early slot
@@ -497,8 +617,15 @@ sealed class TabLifeSpanHandler : LifeSpanHandler
         ref bool noJavascriptAccess, out IWebBrowser? newBrowser)
     {
         newBrowser = null;
-        // Popup blocking: only user-initiated popups open (as a new tab in the same window and same profile).
-        if (userGesture && !string.IsNullOrEmpty(targetUrl)) _tab.OpenFromPopup(targetUrl);
+        // Popup blocking: only user-initiated popups open. window.open() popups (sign-in and captcha windows) open as a real
+        // popup window that keeps window.opener, so the page gets its answer back; links with target=_blank open as a new tab.
+        if (!userGesture || string.IsNullOrEmpty(targetUrl)) return true;
+        if (targetDisposition == WindowOpenDisposition.NewPopup)
+        {
+            Diag.Log("compat", "popup window allowed (keeps opener) for " + (BotProtection.StrictSiteOf(_tab.Url).Length > 0 ? BotProtection.StrictSiteOf(_tab.Url) : "a site") + (_tab.IsPrivate ? " (private tab)" : ""));
+            return false;
+        }
+        _tab.OpenFromPopup(targetUrl);
         return true;
     }
 }
@@ -513,6 +640,12 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
     {
         var url = frame.Url ?? "";
         if (!(url.StartsWith("http://") || url.StartsWith("https://"))) return;
+        // Strict bot-protection sites (Kick) and challenge/captcha frames: inject nothing at all.
+        if (BotProtection.IsChallengeUrl(url) || BotProtection.IsStrictSite(url) || BotProtection.IsStrictSite(_tab.Url))
+        {
+            if (frame.IsMain) Diag.Log("compat", BotProtection.StrictSiteOf(url) + ": strict bot-protection mode, no scripts injected into the page");
+            return;
+        }
         if (AppState.PageScriptsEnabled)
         {
             var store = Json.Serialize(new Dictionary<string, object> { ["apptLinkNewWindow"] = AppState.ApptLinkNewWindow });
@@ -536,9 +669,13 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
         // Return YouTube Dislike counts (read-only), normal and private tabs alike; inject/ryd.js guards itself.
         if (AppState.ShowDislikes && frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/ryd.js"));
         if (frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/live.js"));
+        if (frame.IsMain) frame.ExecuteJavaScriptAsync(Inject.Bridge(ZoomWheelJs)); // Ctrl+scroll zooms this tab only
     }
 
     internal static bool IsYouTube(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Host == "youtube.com" || u.Host.EndsWith(".youtube.com"));
+
+    /// <summary>Ctrl+scroll: stop Chromium's own per-site zoom and ask the host to zoom this tab one step (at most every 120 ms).</summary>
+    const string ZoomWheelJs = "(function(){if(window.__lbZoomWheel)return;window.__lbZoomWheel=1;var last=0;window.addEventListener('wheel',function(e){if(!e.ctrlKey)return;e.preventDefault();var n=Date.now();if(n-last<120)return;last=n;try{CefSharp.PostMessage(JSON.stringify({kind:'zoom',dir:e.deltaY<0?1:-1}));}catch(x){}},{passive:false,capture:true});})();";
 
     public void OnContextReleased(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame) { }
     public void OnFocusedNodeChanged(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IDomNode node) { }
@@ -677,4 +814,34 @@ sealed class HtmlInjectFilter : IResponseFilter
     }
 
     public void Dispose() { }
+}
+
+/// <summary>Browser shortcuts while a page has the keyboard focus (Ctrl+T/W/F/P/D/L, Ctrl+Shift+T, Ctrl +/-/0, F5, Esc...).
+/// The key is claimed on this thread and the action runs on the UI thread.</summary>
+sealed class TabKeyHandler : CefSharp.Handler.KeyboardHandler
+{
+    readonly CefTab _tab;
+    public TabKeyHandler(CefTab tab) { _tab = tab; }
+    protected override bool OnPreKeyEvent(IWebBrowser chromiumWebBrowser, IBrowser browser, KeyType type, int windowsKeyCode, int nativeKeyCode, CefEventFlags modifiers, bool isSystemKey, ref bool isKeyboardShortcut)
+    {
+        if (type != KeyType.RawKeyDown) return false;
+        var k = (Keys)windowsKeyCode;
+        if ((modifiers & CefEventFlags.ControlDown) != 0) k |= Keys.Control;
+        if ((modifiers & CefEventFlags.ShiftDown) != 0) k |= Keys.Shift;
+        if ((modifiers & CefEventFlags.AltDown) != 0) k |= Keys.Alt;
+        if (!MainForm.IsShortcut(k)) return false;
+        var owner = _tab.Owner;
+        try { owner.BeginInvoke(new Action(() => owner.RunShortcut(k, _tab))); } catch { return false; }
+        return true;
+    }
+}
+
+sealed class TabFindHandler : CefSharp.Handler.FindHandler
+{
+    readonly CefTab _tab;
+    public TabFindHandler(CefTab tab) { _tab = tab; }
+    protected override void OnFindResult(IWebBrowser chromiumWebBrowser, IBrowser browser, int identifier, int count, CefSharp.Structs.Rect selectionRect, int activeMatchOrdinal, bool finalUpdate)
+    {
+        if (finalUpdate) _tab.OnFindResult(count, activeMatchOrdinal);
+    }
 }

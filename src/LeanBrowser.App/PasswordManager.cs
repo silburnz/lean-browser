@@ -8,7 +8,37 @@ static class PasswordManager
     public static int AutoLockMinutes { get => Math.Max(0, AppState.Settings.GetInt("pw.autolockMinutes", 0)); set { AppState.Settings.Set("pw.autolockMinutes", Math.Max(0, value).ToString()); AppState.SaveSettings(); } }
     public static bool Enabled { get => AppState.Settings.GetBool("pw.enabled", true); set { AppState.Settings.Set("pw.enabled", value); AppState.SaveSettings(); } }
 
-    static PasswordManager() { Session.Changed += () => Changed?.Invoke(); }
+    static PasswordManager() { Session.Changed += RaiseChanged; }
+
+    /// <summary>Tells every window, one at a time, so a window that is closing (or not shown yet) can't stop the others
+    /// from updating their Sign in button.</summary>
+    static void RaiseChanged()
+    {
+        Diag.Log("passwords", "session " + (Session.Unlocked ? "unlocked" : "locked") + ": updating " + (Changed?.GetInvocationList().Length ?? 0) + " window(s)");
+        var list = Changed?.GetInvocationList();
+        if (list == null) return;
+        foreach (var d in list)
+        {
+            try { ((Action)d)(); }
+            catch (Exception ex) { Diag.Log("passwords", "a window couldn't update its Sign in button: " + ex.GetType().Name + ": " + ex.Message, DiagLevel.Warn); }
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("secur32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool GetUserNameExW(int format, System.Text.StringBuilder name, ref uint size);
+    static string? _userName;
+    /// <summary>The Windows user's display name when Windows has one (domain/Microsoft accounts), otherwise the login name.</summary>
+    public static string UserName
+    {
+        get
+        {
+            if (_userName != null) return _userName;
+            string n = "";
+            try { var sb = new System.Text.StringBuilder(256); uint len = 256; if (GetUserNameExW(3 /* NameDisplay */, sb, ref len)) n = sb.ToString().Trim(); } catch { }
+            if (n.Length == 0) n = Environment.UserName;
+            return _userName = n;
+        }
+    }
 
     public static bool SignIn(IWin32Window owner, string reason)
     {

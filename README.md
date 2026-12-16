@@ -1,4 +1,4 @@
-# Lean Browser 0.4.0
+# Lean Browser 0.5.0
 
 StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
 
@@ -19,6 +19,21 @@ This repository is **private** on GitHub. The Total edition contains Totalmobile
 
 ## Installers
 `installer/build-installers.sh 0.4.0` builds both editions and runs NSIS (`makensis`) to produce `release/installers/LeanBrowser-Setup-0.4.0.exe` and `LeanBrowserTotal-Setup-0.4.0.exe`. They are per-user (no admin), add Start menu shortcuts and an optional desktop shortcut, close a running Lean Browser before an in-place upgrade, offer "Launch now" at the end, and register an uninstaller that asks whether to keep or remove the user data (kept by default). No telemetry and no Microsoft components are added.
+
+## New in 0.5.0
+- **Tidier header:** one themed tab strip (dark tabs with close buttons in Dark/Ledger, a + button, an overflow list and a Hidden list) replaces the old white tab header and the separate tools row. The order is: tabs, toolbar, bookmarks bar, then the find bar above the page. It looks the same in System, Light, Dark and Ledger.
+- **Pinned tabs:** right-click a tab and choose Pin. Pinned tabs are small, always first and come back at start-up. Private tabs can't be pinned.
+- **Bookmarks:** folders, a bookmarks bar, and a right-click menu on bookmarks (Open, Open in new tab, Open in private tab, Edit, Copy link, Delete, New folder) and on folders (Open all, Rename, Delete, New folder).
+- **Find in page:** Ctrl+F, with a match count, Enter or F3 for the next match, Shift+Enter or Shift+F3 for the previous one, a Match case option, and Esc to close.
+- **Reopen closed tabs:** Ctrl+Shift+T, plus a Recently closed list in the menu. Menu > "Restore last session's tabs at startup" is on by default. Private tabs are never saved.
+- **Zoom per tab:** Ctrl+scroll, Ctrl +/-/0 and the Zoom menu change the current tab only. New tabs start at Menu > Zoom > "Default page zoom for new tabs" (e.g. 90% or 110%). Zoom isn't remembered per site. The toolbar shows the zoom when it isn't 100%.
+- **New tab page** (\`lean://newtab/\`): themed, with a search box and tiles for bookmarks and your most-used sites. It is built locally from your own data; no favicons or thumbnails are fetched.
+- **Print / Save as PDF:** Ctrl+P, or Menu > Print / Save page as PDF.
+- **Job alerts button (Total):** labelled "Job alerts" (or "Job alerts: n" in red when there are emergencies), themed like the other buttons, and shown only on Totalmobile pages. The same goes for Filters.
+- **Totalmobile site address (Total):** \`*.clouddialogs.com\` is built in (e.g. connect-28b.clouddialogs.com). Menu > "Totalmobile site address..." edits the host list. It takes host names only, one per line or comma separated, and \`*.example.com\` also covers example.com. "Also run on this site" still works. The Standard edition contains no Totalmobile code or clouddialogs strings, and a unit test checks the built binaries for this.
+- **Sites with strict bot protection (Kick):** kick.com is opened untouched. Lean Browser injects no scriptlets, cosmetic script or helper scripts there and doesn't rewrite its HTML; network ad blocking still applies. Challenge and captcha requests (Cloudflare challenge-platform/Turnstile, Kasada, reCAPTCHA, hCaptcha, Arkose) are never blocked on any site, and nothing is injected into their frames. Pages no longer get a \`window.CefSharp\` object: the bridge has a random name for each run. Brave's Brave-only \`brave-fix\` scriptlet, which patched \`navigator.userAgentData\` on kick.com and about 125 other sites, is no longer loaded. Normal tabs explicitly allow third-party cookies, as Chrome does. \`window.open\` popups, such as sign-in windows, open as real popup windows that keep \`window.opener\`. Diagnostics area **compat** logs what kick.com sees (UA, brands, webdriver, CefSharp global, cookies) and any challenge or failed request (path only).
+- **Sign in button fix:** once saved logins are unlocked, the toolbar button shows your Windows name (the display name if Windows has one, otherwise the login name) instead of "Sign in", with the tooltip "Passwords unlocked as <name>. Click to see saved logins or sign out." It goes back to "Sign in" when locked. Every window updates, even if one is closing. The label is also refreshed when the window is activated and when the menu opens. If Windows doesn't verify the sign-in, the status bar says so.
+- **Diagnostics:** new areas zoom, find, print, bookmarks and compat.
 
 ## Also new in 0.4.0
 - **One process group:** CEF helper processes run from `LeanBrowser.exe` itself (no `CefSharp.BrowserSubprocess.exe`), the exe is described as "Lean Browser", and the main process sits in a Windows Job Object that ends every helper when the browser closes. Apps the browser opens (Explorer, Notepad, VPN clients, Edge, mpv) break away from the job and keep running. Diagnostics shows the job status and per-process CPU and memory.
@@ -212,6 +227,7 @@ VPN > Manage VPN profiles... lets you save profiles, for example "Nord UK" or "M
 None of the providers publishes user numbers, so this "top 10" is the usual consumer list rather than a measured ranking.
 
 ## What has not been tested
+- 0.5.0: the full CEF window can't run under Wine on the build box (it exits right after the first tab opens, and so does 0.4.0), so these were checked only with unit tests and a \`--ui-preview\` layout run under Wine: per-tab zoom, Ctrl+scroll, find, print/PDF, the new tab page, keyboard shortcuts, pinned tabs, session restore and the kick.com fixes. None of them has run in a real Windows CEF window yet.
 - **0.3.1 on the box:** LeanBrowser.exe was run under Wine 10 (.NET 4.8 installed with winetricks). The app starts, loads lbadblock.dll, downloads all 26 lists, builds the Brave engine (185,177 rules), shows the new tab strip and icon, restores IE tabs and hidden tabs, and the tab right-click menu opens inside the window. But **Chromium itself can't run under Wine here.** CEF 158 stops the process with a breakpoint as soon as the first browser is created, right after Wine reports an unsupported token-information call. So no YouTube page could be shown inside the real app on the box. Toolbar dropdowns also don't appear under Wine, even in 0.3.0, so that's a Wine issue. What did run against live YouTube in Chrome: the C# HtmlInjector over the real watch page (placed before the first script with YouTube's nonce, and ran under YouTube's real CSP); the engine harness (12 samples, no ad placements, no ad UI, no nag); and ryd.js (522.9k on the watch page, 23.3k on a Short, matching the API).
 - **0.3.0 has not run on real Windows.** 0.2.0 ran on Neil's PC; that's how the YouTube ads were found. The new parts haven't run inside the real app on Windows: loading lbadblock.dll from LeanBrowser.exe, the DevTools document-start hook in CefSharp, and the generic-hiding messages. What was tested on the box:
   - the same 32-bit lbadblock.dll under Wine (32-bit), covering every export, cache save/load and a speed check

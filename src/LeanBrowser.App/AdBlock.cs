@@ -129,7 +129,9 @@ static class AdBlock
             e = RustEngine.FromLists(sb.ToString());
             try { File.WriteAllBytes(cachePath, e.Serialize()); AppPaths.WriteText(stampPath, stamp); } catch { }
         }
-        int res = File.Exists(ResourcesPath) ? e.UseResources(File.ReadAllText(ResourcesPath)) : 0;
+        int dropped = 0;
+        int res = File.Exists(ResourcesPath) ? e.UseResources(BotProtection.DropResources(File.ReadAllText(ResourcesPath), out dropped)) : 0;
+        if (dropped > 0) AdLog.Write("dropped " + dropped + " Brave-only scriptlet resource(s): " + string.Join(", ", BotProtection.DroppedResources));
         if (res <= 0) AdLog.Write("scriptlet resources NOT loaded (" + (File.Exists(ResourcesPath) ? "parse error" : "missing file") + "): " + ResourcesPath);
         ResourceCount = Math.Max(0, res); ListsLoaded = present.Count;
         RuleLines = present.Sum(l => { try { return (long)File.ReadLines(ListPath(l.Name)).Count(x => x.Length > 0 && x[0] != '!' && x[0] != '['); } catch { return 0L; } });

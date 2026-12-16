@@ -369,5 +369,120 @@ Console.WriteLine("Password vault: host matching, save/update, JSON round-trip, 
     Check(!ses.Unlocked && back[0].Password == "", "sign-out locks and wipes passwords from memory");
 }
 
+Console.WriteLine("\nPage zoom maths (0.5.0: per tab, global default for new tabs)");
+{
+    Check(Scaling.Step(100, 1) == 110 && Scaling.Step(100, -1) == 90, "100% steps to 110% / 90%");
+    Check(Scaling.Step(105, 1) == 110 && Scaling.Step(105, -1) == 100, "values between steps snap to the neighbouring step");
+    Check(Scaling.Step(300, 1) == 300 && Scaling.Step(50, -1) == 50, "clamped at 50% and 300%");
+    Check(Scaling.Step(20, 1) == 67 && Scaling.Clamp(999) == 300, "out-of-range values are clamped first");
+    Check(Math.Abs(Scaling.PercentToLevel(100)) < 1e-9, "100% is Chromium zoom level 0");
+    Check(Math.Abs(Scaling.PercentToLevel(120) - 1.0) < 1e-9 && Math.Abs(Scaling.PercentToLevel(144) - 2.0) < 1e-9, "each Chromium level is x1.2");
+    bool round = true; foreach (var s in Scaling.Steps) round &= Scaling.LevelToPercent(Scaling.PercentToLevel(s)) == s;
+    Check(round, "percent -> level -> percent round-trips for every step");
+    Check(Scaling.PercentToLevel(90) < 0 && Scaling.PercentToLevel(110) > 0, "90% zooms out, 110% zooms in");
+    Check(Scaling.ParsePercent(" 110 % ") == 110 && Scaling.ParsePercent("90") == 90 && Scaling.ParsePercent("abc") == null && Scaling.ParsePercent("1000") == 300, "typed default zoom parsed and clamped");
+}
+
+Console.WriteLine("\nTotalmobile site address (host patterns, host-only matching)");
+{
+    var neil = "https://connect-28b.clouddialogs.com/shmobile/leeds-repairs/CombinedDashboard.aspx#/orders";
+    var def = HostPatterns.Parse(TmHosts.DefaultSites);
+    var none = new string[0];
+    Check(TmHosts.DefaultSites == "*.clouddialogs.com", "default site address is *.clouddialogs.com");
+    Check(TmHosts.Allowed(neil, def, none), "Neil's connect-28b.clouddialogs.com is allowed by default");
+    Check(TmHosts.Allowed("https://connect-28b.clouddialogs.com/somewhere/else.aspx?x=1#/y", def, none), "path, query and fragment changes don't matter");
+    Check(TmHosts.Allowed("https://clouddialogs.com/", def, none), "*.clouddialogs.com covers clouddialogs.com itself");
+    Check(!TmHosts.Allowed("https://clouddialogs.com.evil.example/", def, none), "look-alike host refused");
+    Check(!TmHosts.Allowed("https://evil.example/connect-28b.clouddialogs.com/", def, none), "host only: the name in a path never counts");
+    Check(TmHosts.Allowed("https://x.totalmobile-cloud.com/a", new List<HostPatterns.Pattern>(), none), "built-in Totalmobile domains always allowed");
+    Check(!TmHosts.Allowed(neil, new List<HostPatterns.Pattern>(), none), "clearing the list removes clouddialogs.com");
+    Check(TmHosts.Allowed("https://orders.example.org/", def, new[] { "example.org" }) && !TmHosts.Allowed("https://www.youtube.com/", def, none), "Also run on this site works; other sites refused");
+    var p = HostPatterns.Parse("*.clouddialogs.com, https://connect-29x.newhost.example/shmobile/x.aspx#/orders ; bad, *, a*.b.com");
+    Check(p.Count == 2 && p[0].ToString() == "*.clouddialogs.com" && p[1].ToString() == "connect-29x.newhost.example", "full URLs reduced to hosts; junk dropped");
+    Check(!p[1].Matches("other.newhost.example") && p[1].Matches("connect-29x.newhost.example"), "an exact host doesn't cover siblings");
+    Check(HostPatterns.HostOf("HTTPS://user:pw@Connect-28b.CloudDialogs.com:443/shmobile") == "connect-28b.clouddialogs.com", "host: lower case, no credentials, port or path");
+    Check(HostPatterns.Format(HostPatterns.Parse(" *.A.com\nb.com ")) == "*.a.com, b.com", "patterns formatted back for the setting box");
+}
+
+Console.WriteLine("\nBookmarks with folders, most-used tiles, recently closed tabs");
+{
+    var b = Bookmarks.Parse("Old\thttps://old.example/\n#folder\tWork\nTM\thttps://connect-28b.clouddialogs.com/\tWork");
+    Check(b.Items.Count == 2 && b.Folders.Count == 1 && b.InFolder("Work").Single().Title == "TM" && b.InFolder("").Single().Title == "Old", "old title/url lines and folders both read");
+    Check(b.AddFolder("Empty") && !b.AddFolder("Empty") && !b.AddFolder("  "), "new folder; duplicate or empty names refused");
+    Check(Bookmarks.Parse(b.Serialize()).Folders.Contains("Empty"), "empty folders survive save/load");
+    Check(b.Update("https://old.example/", "Renamed", "https://new.example/", "Work") && b.Contains("https://new.example/") && !b.Contains("https://old.example/") && b.InFolder("Work").Count() == 2, "edit name, URL and folder");
+    Check(!b.Update("https://new.example/", "x", "https://connect-28b.clouddialogs.com/", ""), "edit can't create a duplicate URL");
+    Check(b.RenameFolder("Work", "Jobs") && b.InFolder("Jobs").Count() == 2, "rename folder moves its bookmarks");
+    b.DeleteFolder("Jobs");
+    Check(!b.Folders.Contains("Jobs") && b.InFolder("").Count() == 2, "deleting a folder keeps its bookmarks at the top level");
+
+    var v = new Visits();
+    var t0 = new DateTime(2026, 12, 16, 12, 0, 0);
+    for (int i = 0; i < 5; i++) v.Visit("https://www.bbc.co.uk/news/" + i, "BBC", t0.AddMinutes(i));
+    v.Visit("https://example.com/", "Example", t0); v.Visit("lean://newtab/", "New tab", t0); v.Visit("about:blank", "", t0);
+    Check(v.Count == 2 && v.Top(1)[0].Site == "bbc.co.uk" && v.Top(1)[0].Count == 5, "most used counted per site (www ignored); non-web pages skipped");
+    Check(Visits.Parse(v.Serialize()).Top(2).Select(e => e.Site).SequenceEqual(new[] { "bbc.co.uk", "example.com" }), "visits round-trip");
+
+    var c = new ClosedTabs();
+    c.Push("https://a.example/", "A", false, false); c.Push("https://secret.example/", "S", false, isPrivate: true); c.Push("http://192.168.1.64/", "CCTV", true, false);
+    Check(c.Items.Count == 2 && c.Items[0].Ie && c.Items[1].Url == "https://a.example/", "closed tabs newest first; private tabs never recorded");
+    var popped = c.Pop();
+    Check(popped != null && popped.Url == "http://192.168.1.64/" && c.Items.Count == 1, "Ctrl+Shift+T reopens the newest");
+    Check(ClosedTabs.Parse(c.Serialize()).Items.Single().Url == "https://a.example/", "recently closed list round-trips");
+}
+
+Console.WriteLine("\nBot-protection sites and challenge requests (Kick)");
+{
+    Check(BotProtection.IsStrictSite("https://kick.com/") && BotProtection.IsStrictSite("https://www.kick.com/xqc") && BotProtection.IsStrictSite("https://web.kick.com/api/v1/x"), "kick.com and its subdomains are strict sites");
+    Check(!BotProtection.IsStrictSite("https://kick.com.evil.test/") && !BotProtection.IsStrictSite("https://notkick.com/") && !BotProtection.IsStrictSite("https://songkick.com/") && !BotProtection.IsStrictSite("https://outkick.com/") && !BotProtection.IsStrictSite(""), "look-alikes (songkick, outkick, kick.com.evil.test) are not");
+    Check(BotProtection.StrictSiteOf("https://www.kick.com/a") == "kick.com", "strict site name for diagnostics");
+    var k = "https://kick.com/149e9513-01fa-4fb0-aad4-566afd725d1b/2d206a39-8ed7-437e-a3be-862e0f06eea3/";
+    Check(BotProtection.IsChallengeUrl(k + "ips.js") && BotProtection.IsChallengeUrl(k + "tl") && BotProtection.IsChallengeUrl(k + "fp?x-kpsdk-v=j-1"), "Kasada endpoints on kick.com are challenge requests");
+    Check(BotProtection.IsChallengeUrl("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit") && BotProtection.IsChallengeUrl("https://kick.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=1"), "Cloudflare Turnstile and challenge-platform are challenge requests");
+    Check(BotProtection.IsChallengeUrl("https://js.hcaptcha.com/1/api.js") && BotProtection.IsChallengeUrl("https://www.google.com/recaptcha/api.js") && BotProtection.IsChallengeUrl("https://www.gstatic.com/recaptcha/releases/x/recaptcha__en.js") && BotProtection.IsChallengeUrl("https://client-api.arkoselabs.com/v2/api.js"), "hCaptcha, reCAPTCHA and Arkose are challenge requests");
+    Check(!BotProtection.IsChallengeUrl("https://www.google.com/search?q=/recaptcha/") && !BotProtection.IsChallengeUrl("https://example.com/recaptcha/x") && !BotProtection.IsChallengeUrl("https://doubleclick.net/x.js") && !BotProtection.IsChallengeUrl("https://kick.com/api/v2/channels/x") && !BotProtection.IsChallengeUrl("lean://newtab/"), "ordinary requests are not");
+    var sample = "[{\"name\":\"a.js\",\"content\":\"e30=\"},{\"name\":\"brave-fix.js\",\"aliases\":[\"x]{\"],\"content\":\"AA==\"},{\"name\":\"b.js\",\"content\":\"\\\"}\"}]";
+    var kept = BotProtection.DropResources(sample, out int dropped);
+    Check(dropped == 1 && kept.Contains("a.js") && kept.Contains("b.js") && !kept.Contains("brave-fix") && kept.StartsWith("[{") && kept.EndsWith("}]"), "Brave-only brave-fix.js is dropped from the resources JSON, others kept");
+    string? res = null;
+    for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && res == null; d = d.Parent)
+    { var p = Path.Combine(d.FullName, "src", "LeanBrowser.App", "adblock", "adblock-resources.json"); if (File.Exists(p)) res = p; var p2 = Path.Combine(d.FullName, "LeanBrowser.App", "adblock", "adblock-resources.json"); if (res == null && File.Exists(p2)) res = p2; }
+    if (res == null) Console.WriteLine("  skip shipped resources check (adblock-resources.json not found)");
+    else
+    {
+        var full = File.ReadAllText(res);
+        int before = System.Text.RegularExpressions.Regex.Matches(full, "\"name\":").Count;
+        var outJson = BotProtection.DropResources(full, out int n2);
+        int after = System.Text.RegularExpressions.Regex.Matches(outJson, "\"name\":").Count;
+        Check(n2 == 1 && after == before - 1 && !outJson.Contains("\"brave-fix.js\""), $"shipped resources: brave-fix.js dropped ({before} -> {after} entries)");
+    }
+}
+
+Console.WriteLine("\nStandard edition contains no Totalmobile code");
+{
+    var dir = Environment.GetEnvironmentVariable("LB_STANDARD_DIR") ?? "";
+    if (dir.Length == 0)
+    {
+        var d = new DirectoryInfo(AppContext.BaseDirectory);
+        while (d != null && !Directory.Exists(Path.Combine(d.FullName, "release", "editions", "Standard"))) d = d.Parent;
+        if (d != null) dir = Path.Combine(d.FullName, "release", "editions", "Standard");
+    }
+    if (dir.Length == 0 || !Directory.Exists(dir)) Console.WriteLine("  skip (no Standard build found; set LB_STANDARD_DIR)");
+    else
+    {
+        var bad = new[] { "totalmobile", "clouddialogs", "job alert", "jobalert", "total filters", "book appt" };
+        var found = new List<string>();
+        foreach (var f in new[] { "LeanBrowser.exe", "LeanBrowser.Core.dll" })
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(dir, f));
+            var ascii = System.Text.Encoding.ASCII.GetString(bytes).ToLowerInvariant();
+            var utf16 = System.Text.Encoding.Unicode.GetString(bytes).ToLowerInvariant();
+            var utf16b = System.Text.Encoding.Unicode.GetString(bytes, 1, bytes.Length - 1).ToLowerInvariant();
+            foreach (var s in bad) if (ascii.Contains(s) || utf16.Contains(s) || utf16b.Contains(s)) found.Add(f + ": " + s);
+        }
+        Check(found.Count == 0, "no Totalmobile/clouddialogs/Job Alert/Total Filters/Book Appt strings in the Standard exe and Core dll" + (found.Count > 0 ? " (found " + string.Join(", ", found) + ")" : ""));
+    }
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

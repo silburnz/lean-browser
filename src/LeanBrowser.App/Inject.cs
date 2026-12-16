@@ -8,6 +8,20 @@ static class Inject
 {
     static readonly Dictionary<string, string> Cache = new();
 
+    /// <summary>Name of CefSharp's page-side bridge object, random per run (letters only, lower case so its methods are
+    /// lower case: postMessage). The default names window.CefSharp / window.cefSharp exist on every page and are a well-known
+    /// sign of an embedded browser that bot checks look for, so they are never created.</summary>
+    public static readonly string BridgeName = MakeBridgeName();
+    static string MakeBridgeName()
+    {
+        var b = new byte[10]; using (var g = System.Security.Cryptography.RandomNumberGenerator.Create()) g.GetBytes(b);
+        var sb = new StringBuilder("x");
+        foreach (var x in b) sb.Append((char)('a' + x % 26));
+        return sb.ToString();
+    }
+    /// <summary>Rewrites the CefSharp.PostMessage calls in our scripts to the per-run bridge name.</summary>
+    public static string Bridge(string js) => js.Replace("window.CefSharp", "window." + BridgeName).Replace("CefSharp.PostMessage", BridgeName + ".postMessage");
+
     public static string Resource(string name)
     {
         lock (Cache)
@@ -18,7 +32,7 @@ static class Inject
                        ?? throw new InvalidOperationException("Missing resource " + name);
             using var st = asm.GetManifestResourceStream(full)!;
             using var rd = new StreamReader(st, Encoding.UTF8);
-            return Cache[name] = rd.ReadToEnd();
+            return Cache[name] = Bridge(rd.ReadToEnd());
         }
     }
 

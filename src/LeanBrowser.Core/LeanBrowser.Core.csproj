@@ -15,6 +15,6 @@
     <DefineConstants Condition="'$(Edition)' == 'Standard'">$(DefineConstants);STANDARD</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(Edition)' == 'Standard'">
-    <Compile Remove="JobAlertDetect.cs;JobAlertTracker.cs" />
+    <Compile Remove="JobAlertDetect.cs;JobAlertTracker.cs;TmHosts.cs" />
   </ItemGroup>
 </Project>

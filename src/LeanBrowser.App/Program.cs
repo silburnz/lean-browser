@@ -6,7 +6,7 @@ namespace LeanBrowser.App;
 
 static class Program
 {
-    internal static bool DiagnosticsOnly;
+    internal static bool DiagnosticsOnly, UiPreview;
     [STAThread]
     static int Main(string[] args)
     {
@@ -23,6 +23,17 @@ static class Program
         Theme.Init();
             Diag.Log("menus", "Diagnostics window opened (--diagnostics)");
             Application.Run(new DiagnosticsForm(exportNow: args.Contains("--export")));
+            return 0;
+        }
+        UiPreview = args.Contains("--ui-preview");
+        if (UiPreview)
+        {
+            // test hook: the browser window with placeholder tabs (no CEF), used to screenshot the header and menus under Wine
+            Application.EnableVisualStyles(); Theme.Init(); Application.SetCompatibleTextRenderingDefault(false);
+            Diag.Log("startup", "UI preview (--ui-preview): no browser engine");
+            var pf = new MainForm(isPrivate: args.Contains("--private"));
+            pf.RestoreSessionOrHome();
+            Application.Run(pf);
             return 0;
         }
         Application.ThreadException += (_, e) => { Diag.Log("crash", "UI thread exception", DiagLevel.Error); AppState.LogCrash(e.Exception); };
@@ -102,9 +113,26 @@ static class CefSetup
         // Test hook (used to run the app under Wine on the build box): extra Chromium switches, e.g. "disable-gpu;in-process-gpu".
         foreach (var a in (Environment.GetEnvironmentVariable("LEANBROWSER_CEF_ARGS") ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
         { var kv = a.Split(new[] { '=' }, 2); s.CefCommandLineArgs[kv[0].Trim()] = kv.Length > 1 ? kv[1] : "1"; }
+        NewTabPage.Register(s); // lean://newtab/ (local tiles page)
         if (!Cef.Initialize(s, performDependencyCheck: false, browserProcessHandler: null))
             throw new InvalidOperationException("Cef.Initialize returned false.");
-        Cef.UIThreadTaskFactory.StartNew(() => ApplyPrivacyPreferences(Cef.GetGlobalRequestContext()));
+        Cef.UIThreadTaskFactory.StartNew(() => { var g = Cef.GetGlobalRequestContext(); ApplyPrivacyPreferences(g); AllowThirdPartyCookies(g); });
+    }
+
+    /// <summary>Normal tabs: third-party cookies stay allowed (as in Chrome), so sign-in, Cloudflare Turnstile and reCAPTCHA
+    /// frames work. Private tabs keep Chromium's private-mode default.</summary>
+    static void AllowThirdPartyCookies(IRequestContext ctx)
+    {
+        foreach (var (k, v) in new (string, object)[] { ("profile.cookie_controls_mode", 0), ("profile.block_third_party_cookies", false) })
+        {
+            try
+            {
+                if (!ctx.CanSetPreference(k)) { Diag.Log("compat", "third-party cookies: preference " + k + " not available in this CEF build"); continue; }
+                var ok = ctx.SetPreference(k, v, out var err);
+                Diag.Log("compat", "third-party cookies: " + k + " = " + v + (ok ? "" : " failed: " + err), ok ? DiagLevel.Info : DiagLevel.Warn);
+            }
+            catch (Exception ex) { Diag.Log("compat", "third-party cookies: " + k + " not set: " + ex.Message, DiagLevel.Warn); }
+        }
     }
 
     /// <summary>Per-context preferences: no spell-check dictionary downloads, no password/autofill, no Safe Browsing.</summary>

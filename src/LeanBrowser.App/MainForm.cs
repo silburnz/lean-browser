@@ -6,33 +6,34 @@ namespace LeanBrowser.App;
 sealed class MainForm : Form
 {
     public static event EventHandler<MainForm>? WindowCreated;
-    static readonly Color PrivateBack = Color.FromArgb(58, 36, 84), PrivateTab = Color.FromArgb(92, 58, 130), IeTabColor = Color.FromArgb(214, 226, 240);
+    static readonly Color PrivateBack = Color.FromArgb(58, 36, 84);
 
     readonly bool _isPrivateWindow;
-    readonly TabControl _tabs = new() { Dock = DockStyle.Fill, DrawMode = TabDrawMode.OwnerDrawFixed, Padding = new Point(14, 4), ShowToolTips = true };
-    readonly TabPage _plusPage = new("   ") { ToolTipText = "New tab (Ctrl+T)" };
-    readonly ToolStripDropDownButton _hiddenBtn = new("Hidden tabs (0)") { Enabled = false, ToolTipText = "Hidden tabs keep running; pick one to show it again" };
-    readonly List<TabPage> _hidden = new();
+    // 0.5.0 header, top to bottom: tab strip, one toolbar (navigation, address, page tools, menu), bookmarks bar, find bar.
+    readonly TabStrip _strip = new();
+    readonly Panel _content = new() { Dock = DockStyle.Fill };
+    readonly Panel _pageArea = new() { Dock = DockStyle.Fill }; // find bar and save-login bar sit right above the page
+    readonly FindBar _find = new();
+    readonly List<BrowserPage> _hidden = new();
     readonly Panel _hiddenHost = new() { Location = new Point(-30000, -30000), Size = new Size(1280, 800), TabStop = false };
-    readonly Font _plusFont = new("Segoe UI", 11f, FontStyle.Bold);
-    int _tabChars = 30;
     bool _immersive; FormBorderStyle _preBorder; FormWindowState _preState; Rectangle _preBounds;
-    readonly ToolStrip _nav = new() { GripStyle = ToolStripGripStyle.Hidden, Stretch = true };
-    readonly ToolStrip _tools = new() { GripStyle = ToolStripGripStyle.Hidden, Stretch = true };
+    readonly ToolStrip _nav = new() { GripStyle = ToolStripGripStyle.Hidden, Stretch = true, Padding = new Padding(4, 2, 4, 2) };
+    readonly ToolStrip _bmBar = new() { GripStyle = ToolStripGripStyle.Hidden, Stretch = true, Padding = new Padding(4, 0, 4, 1) };
     readonly StatusStrip _statusBar = new();
     readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     readonly ToolStripStatusLabel _blocked = new();
     readonly ToolStripTextBox _address = new() { AutoSize = false, Width = 600 };
     readonly ToolStripDropDownButton _engine = new() { ToolTipText = "Search engine for the address bar" };
-    readonly ToolStripButton _star = new("\u2606") { ToolTipText = "Bookmark this page" };
-    readonly ToolStripDropDownButton _bookmarksMenu = new("Bookmarks");
+    readonly ToolStripButton _star = new("\u2606") { ToolTipText = "Bookmark this page (Ctrl+D)" };
+    readonly ToolStripButton _zoomBtn = new("100%") { Visible = false, ToolTipText = "Page zoom for this tab. Click to reset to the default (Ctrl+0)" };
+    readonly ToolStripDropDownButton _bookmarksMenu = new("Bookmarks") { ToolTipText = "All bookmarks and folders (right-click a bookmark for more)" };
     readonly ToolStripSplitButton _shield = new("Shield: On") { ToolTipText = "Ad and tracker blocking for this site (click to toggle)" };
     readonly ToolStripButton _autoRefresh = new("Auto refresh") { ToolTipText = "Auto Refresh for this tab" };
 #if !STANDARD
-    readonly ToolStripButton _alerts = new("Alerts: 0") { ToolTipText = "Job Alert emergencies" };
-    readonly ToolStripDropDownButton _filters = new("Filters") { ToolTipText = "Presets for the orders screen" };
+    readonly ToolStripButton _alerts = new("Job alerts") { Visible = false, ToolTipText = "Job Alert: emergency jobs found on the Totalmobile orders screen. Click to see them." };
+    readonly ToolStripDropDownButton _filters = new("Filters") { Visible = false, ToolTipText = "Total Filters presets for the orders screen" };
 #endif
-    readonly ToolStripDropDownButton _ie = new("IE mode (CCTV)") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
+    readonly ToolStripDropDownButton _ie = new("IE mode") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
     readonly ToolStripDropDownButton _vpn = new("VPN") { ToolTipText = "Switch whole-PC VPN profile" };
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
     readonly ToolStripButton _playInPlayer = new("Play in player") { Visible = false, ToolTipText = "Open this YouTube live stream or premiere in mpv (downloaded on first use)" };
@@ -40,33 +41,35 @@ sealed class MainForm : Form
     readonly SaveLoginBar _saveBar = new();
     readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
 
-    public IEnumerable<CefTab> CefTabs => _tabs.TabPages.Cast<TabPage>().Concat(_hidden).Select(p => p.Tag).OfType<CefTab>();
-    int RealCount => _tabs.TabCount - 1; // the last page is always the "+" button
-    IBrowserTab? Current => _tabs.SelectedTab?.Tag as IBrowserTab;
+    IEnumerable<BrowserPage> AllPages => _strip.Pages.Concat(_hidden);
+    public IEnumerable<CefTab> CefTabs => AllPages.Select(p => p.Tag).OfType<CefTab>();
+    int RealCount => _strip.Pages.Count;
+    BrowserPage? SelectedPage => _strip.Selected;
+    IBrowserTab? Current => _strip.Selected?.Tag as IBrowserTab;
 
     public MainForm(bool isPrivate)
     {
         _isPrivateWindow = isPrivate;
         Text = isPrivate ? "Lean Browser - Private" : "Lean Browser";
         Width = 1320; Height = 900; StartPosition = FormStartPosition.WindowsDefaultLocation; KeyPreview = true;
+        _strip.PrivateWindow = isPrivate;
 
         _nav.Items.AddRange(new ToolStripItem[]
         {
             Btn("\u2190", "Back (Alt+Left)", () => Current?.GoBack()), Btn("\u2192", "Forward (Alt+Right)", () => Current?.GoForward()),
-            Btn("\u21bb", "Reload (F5)", () => Current?.Reload()), Btn("+", "New tab (Ctrl+T)", () => OpenTab(HomeUrl)),
-            Btn("\u2715", "Close tab (Ctrl+W)", CloseCurrentTab),
-            _address, _engine, _star, _playInPlayer, _pw, _menu,
-        });
-        _tools.Items.AddRange(new ToolStripItem[] { _hiddenBtn, new ToolStripSeparator(), _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh,
+            Btn("\u21bb", "Reload (F5)", () => Current?.Reload()),
+            _address, _zoomBtn, _engine, _star, _playInPlayer, new ToolStripSeparator(), _shield, _autoRefresh,
 #if !STANDARD
             _alerts, _filters,
 #endif
-            new ToolStripSeparator(), _ie, _vpn });
+            _ie, _vpn, new ToolStripSeparator(), _pw, _menu,
+        });
         _statusBar.Items.AddRange(new ToolStripItem[] { _status, _blocked });
         _address.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
         _address.AutoCompleteSource = AutoCompleteSource.CustomSource;
         _address.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Go(_address.Text); } };
         _address.Enter += (_, _) => BeginInvoke(new Action(() => _address.SelectAll()));
+        _zoomBtn.Click += (_, _) => ZoomCurrent(0, "zoom button");
 
         _shield.ButtonClick += (_, _) => ToggleShield();
         _shield.DropDownOpening += (_, _) => Diag.Log("menus", "shield menu opened");
@@ -81,48 +84,55 @@ sealed class MainForm : Form
         _ie.DropDownOpening += (_, _) => BuildIeMenu();
         _vpn.DropDownOpening += (_, _) => Diag.Log("menus", "vpn menu opened");
         _vpn.DropDownOpening += (_, _) => BuildVpnMenu();
-        _hiddenBtn.DropDownOpening += (_, _) => Diag.Log("menus", "hidden menu opened");
-        _hiddenBtn.DropDownOpening += (_, _) => BuildHiddenMenu();
-        MenuFit.Attach(_nav, this); MenuFit.Attach(_tools, this);
+        _menu.DropDownOpening += (_, _) => { Diag.Log("menus", "main menu opened"); BuildMainMenu(); };
+        _bookmarksMenu.DropDownOpening += (_, _) => Diag.Log("menus", "bookmarks menu opened");
         _pw.DropDownOpening += (_, _) => { Diag.Log("menus", "passwords menu opened"); BuildPasswordsMenu(); };
         PasswordManager.Changed += OnPasswordsChanged;
         FormClosed += (_, _) => PasswordManager.Changed -= OnPasswordsChanged;
         _saveBar.SaveRequested += SaveLogin;
         _saveBar.NeverRequested += h => { PasswordManager.SetNeverSave(h); Diag.Log("passwords", "never save logins for " + h); };
         UpdatePasswordButton();
+        Activated += (_, _) => UpdatePasswordButton(); // catches up if an update was missed while the window was inactive
         try { Icon = AppIcon.Get(); } catch { }
         foreach (var k in AppState.Sites.All.Where(kv => kv.Value.IeMode && SiteRules.NeverIe(kv.Key)).Select(kv => kv.Key).ToList())
         { AppState.Sites.SetIeMode(k, false); AppState.SaveSites(); Diag.Log("settings", "removed a saved IE-mode rule for " + k + " (that site never runs in the IE tab)", DiagLevel.Warn); } // YouTube etc. never run in the IE tab
         _star.Click += (_, _) => ToggleBookmark();
         BuildEngineMenu(); BuildMainMenu(); BuildBookmarksMenu();
+        MenuFit.Attach(_nav, this); MenuFit.Hook(_nav.OverflowButton, this, submenu: false); MenuFit.Hook(_bmBar.OverflowButton, this, submenu: false);
         AppState.BookmarksChanged += OnBookmarksChanged;
 #if !STANDARD
         JobAlertService.Changed += OnAlertsChanged;
 #endif
         AdBlock.Updated += OnAdblockUpdated;
 
-        if (isPrivate)
-        {
-            _nav.BackColor = _tools.BackColor = _statusBar.BackColor = PrivateBack;
-            foreach (ToolStripItem i in _nav.Items.Cast<ToolStripItem>().Concat(_tools.Items.Cast<ToolStripItem>())) if (i is not ToolStripTextBox) i.ForeColor = Color.White;
-            _status.ForeColor = _blocked.ForeColor = Color.White;
-        }
+        // tab strip
+        _strip.Look = LookOf;
+        _strip.SelectRequested += SelectPage;
+        _strip.CloseRequested += CloseTab;
+        _strip.NewTabRequested += () => OpenTab(NewTabUrl);
+        _strip.MenuRequested += ShowTabMenu;
+        _strip.HiddenMenuRequested += pt => ShowListMenu(pt, hiddenOnly: true);
+        _strip.MoreMenuRequested += pt => ShowListMenu(pt, hiddenOnly: false);
+
+        // find bar
+        _find.Search += (text, fwd, mc, next) => { if (Current is CefTab ct) ct.Find(text, fwd, mc, next); else _find.ShowUnavailable("Not in IE mode"); };
+        _find.CloseRequested += CloseFind;
 
         Load += (_, _) => { Theme.Register(this); ApplyThemeChrome(); };
         Theme.Changed += ApplyThemeChrome;
         FormClosed += (_, _) => Theme.Changed -= ApplyThemeChrome;
-        _tabs.DrawItem += DrawTab;
-        _tabs.TabPages.Add(_plusPage);
-        _tabs.SelectedIndexChanged += (_, _) => { if (_immersive) ExitImmersive(); UpdateChrome(); };
-        _tabs.Selecting += (_, e) => { if (e.TabPage == _plusPage) e.Cancel = true; };
-        _tabs.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && TabAt(e.Location) == _tabs.TabCount - 1) BeginInvoke(new Action(() => OpenTab(HomeUrl))); };
-        _tabs.MouseUp += OnTabMouseUp;
-        Resize += (_, _) => { FitAddress(); FitTabs(); _hiddenHost.Size = ClientSize; LayoutImmersive(); };
+        Resize += (_, _) => { FitAddress(); _strip.Invalidate(); _hiddenHost.Size = _content.ClientSize; LayoutImmersive(); };
         _uiTimer.Tick += (_, _) => UpdateLive();
         _playInPlayer.Click += async (_, _) => await PlayInPlayerAsync();
         _uiTimer.Start();
 
-        Controls.Add(_hiddenHost); Controls.Add(_tabs); Controls.Add(_saveBar); Controls.Add(_tools); Controls.Add(_nav); Controls.Add(_statusBar);
+        _bmBar.Visible = AppState.BookmarksBar;
+        // docking: the last control added sits at the very top
+        _pageArea.Controls.Add(_content); _pageArea.Controls.Add(_saveBar); _pageArea.Controls.Add(_find);
+        Controls.Add(_hiddenHost); Controls.Add(_pageArea); Controls.Add(_bmBar); Controls.Add(_nav); Controls.Add(_strip); Controls.Add(_statusBar);
+        // explicit docking order, top to bottom: tab strip, toolbar, bookmarks bar, then the page area (find bar, save bar, page)
+        Controls.SetChildIndex(_pageArea, 0); Controls.SetChildIndex(_statusBar, 1); Controls.SetChildIndex(_bmBar, 2); Controls.SetChildIndex(_nav, 3); Controls.SetChildIndex(_strip, 4);
+        _pageArea.Controls.SetChildIndex(_content, 0); _pageArea.Controls.SetChildIndex(_saveBar, 1); _pageArea.Controls.SetChildIndex(_find, 2);
         AppState.Windows.Add(this);
         FormClosing += OnClosing;
         FormClosed += (_, _) =>
@@ -149,19 +159,31 @@ sealed class MainForm : Form
         BeginInvoke(new Action(() =>
         {
             // new engine: forget scripts built from the old one; they're re-registered on each tab's next navigation
-            foreach (var tp in _tabs.TabPages.Cast<TabPage>()) if (tp.Tag is CefTab ct) _ = ct.ResetAdScriptsAsync();
+            foreach (var ct in CefTabs) _ = ct.ResetAdScriptsAsync();
             UpdateChrome();
         }));
     }
 #if !STANDARD
+    /// <summary>Job Alert button: only on Totalmobile pages (see SiteGate), themed like the other buttons, red only while
+    /// there are emergencies waiting. No flashing.</summary>
     void OnAlertsChanged(object? s, EventArgs e)
     {
         if (IsDisposed) return;
         if (InvokeRequired) { BeginInvoke(new Action(() => OnAlertsChanged(s, e))); return; }
         int n = JobAlertService.Tracker.ActiveCount;
-        _alerts.Text = "Alerts: " + n;
-        _alerts.BackColor = n > 0 ? Color.FromArgb(179, 59, 50) : (_isPrivateWindow ? PrivateBack : SystemColors.Control);
-        _alerts.ForeColor = n > 0 || _isPrivateWindow ? Color.White : SystemColors.ControlText;
+        _alerts.Text = n > 0 ? "Job alerts: " + n : "Job alerts";
+        _alerts.ToolTipText = n > 0 ? "Job Alert: " + n + " emergency job(s) found on the orders screen (an Order Target Date with a time). Click to see them."
+                                    : "Job Alert: watching the Totalmobile orders screen for emergency jobs. None right now. Click to open Job Alert.";
+        if (n > 0) { _alerts.BackColor = Color.FromArgb(179, 59, 50); _alerts.ForeColor = Color.White; }
+        else { _alerts.BackColor = Color.Empty; _alerts.ForeColor = _isPrivateWindow ? Color.White : Theme.Current.Text; }
+        UpdateTmButtons();
+    }
+
+    void UpdateTmButtons()
+    {
+        bool tm = Current is IBrowserTab bt && !bt.IsIeMode && SiteGate.TotalmobileAllowed(bt.Url, bt.Url);
+        bool showAlerts = tm; // only on Totalmobile pages (Neil); the tray icon still alerts everywhere
+        if (_alerts.Visible != showAlerts || _filters.Visible != tm) { _alerts.Visible = showAlerts; _filters.Visible = tm; FitAddress(); }
     }
 #endif
 
@@ -173,6 +195,9 @@ sealed class MainForm : Form
             return u.Scheme + "://" + u.Host + "/";
         }
     }
+
+    /// <summary>What a new tab opens: the local new tab page (tiles), or the search engine's home if that's switched off.</summary>
+    public static string NewTabUrl => AppState.ShowNewTabPage ? NewTabPage.Url : HomeUrl;
 
     public static MainForm OpenNewWindow(string url, bool isPrivate)
     {
@@ -188,10 +213,10 @@ sealed class MainForm : Form
 
     static string DiagUrl(string url, bool priv) => priv ? "(private tab)" : url;
 
-    public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null, int at = -1)
+    public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null, int at = -1, bool pinned = false)
     {
         bool priv = isPrivate ?? _isPrivateWindow;
-        bool ie = !priv && (forceIe ?? AppState.Sites.IsIeMode(url)) && !SiteRules.NeverIe(url);
+        bool ie = !priv && (forceIe ?? AppState.Sites.IsIeMode(url)) && !SiteRules.NeverIe(url) && !NewTabPage.IsNewTab(url);
         IBrowserTab tab;
         if (ie)
         {
@@ -200,94 +225,112 @@ sealed class MainForm : Form
             it.FullscreenChanged += on => BeginInvoke(new Action(() => { if (on && Current == it) EnterImmersive(it); else if (!on) ExitImmersive(); }));
             tab = it; tab.Navigate(url);
         }
+        else if (Program.UiPreview) tab = new PreviewTab(url, priv);
         else
         {
             var c = new CefTab(this, url, priv);
             c.AutoRefresh.Changed += (_, _) => { if (c == Current) UpdateLive(); };
+            c.FindResult += (n, a) => { if (c == Current) _find.ShowResult(n, a); };
             tab = c;
         }
-        var page = new TabPage(priv ? "Private" : "New tab") { Tag = tab };
+        var page = new BrowserPage { Tag = tab, Pinned = pinned && !priv };
         page.Controls.Add(tab.View);
         tab.StateChanged += (_, _) => { if (IsDisposed) return; SetLabel(page); if (tab == Current) UpdateChrome(); };
-        if (!_tabs.IsHandleCreated) { var _ = _tabs.Handle; } // TabPages.Insert is silently ignored before the handle exists
-        int idx = at >= 0 && at < _tabs.TabCount ? at : _tabs.TabCount - 1;
-        Diag.Log("tabs", "opened " + (priv ? "private " : "") + (ie ? "IE-mode " : "") + "tab " + DiagUrl(url, priv));
-        _tabs.TabPages.Insert(idx, page);
-        _tabs.SelectedTab = page;
-        FitTabs();
+        Diag.Log("tabs", "opened " + (priv ? "private " : "") + (ie ? "IE-mode " : "") + (page.Pinned ? "pinned " : "") + "tab " + DiagUrl(url, priv));
+        InsertPage(page, at);
+        _content.Controls.Add(page);
+        SelectPage(page);
+        SetLabel(page);
+    }
+
+    /// <summary>Pinned tabs always come first; a normal tab never goes in front of them.</summary>
+    void InsertPage(BrowserPage page, int at)
+    {
+        int pinnedCount = _strip.Pages.Count(p => p.Pinned);
+        int idx = at >= 0 && at <= _strip.Pages.Count ? at : _strip.Pages.Count;
+        idx = page.Pinned ? Math.Min(idx, pinnedCount) : Math.Max(idx, pinnedCount);
+        _strip.Pages.Insert(idx, page);
+    }
+
+    void SelectPage(BrowserPage page)
+    {
+        if (!_strip.Pages.Contains(page)) return;
+        if (_immersive && _strip.Selected != page) ExitImmersive();
+        var old = _strip.Selected;
+        _strip.Selected = page;
+        page.Visible = true; page.BringToFront();
+        if (old != null && old != page && _strip.Pages.Contains(old)) old.Visible = false;
+        if (page.Tag is CefTab ct) ct.ApplyZoom(); // zoom is per tab; Chromium keeps it per site, so re-apply on select
+        if (_find.Visible) { if (old?.Tag is CefTab oc) oc.StopFind(); if (page.Tag is CefTab nc && _find.Text2.Length > 0) nc.Find(_find.Text2, true, false, false); }
+        _strip.Invalidate();
         UpdateChrome();
     }
 
-    static string TabLabel(IBrowserTab t) => (t.IsPrivate ? "\U0001F576 " : t.IsIeMode ? "[IE] " : "") + t.Title;
-
-    /// <summary>Tabs shrink to share the strip (down to a few characters each); past that the strip's own arrows scroll.</summary>
-    void FitTabs()
+    TabLook LookOf(BrowserPage p)
     {
-        int n = Math.Max(1, RealCount);
-        int per = Math.Max(60, (_tabs.ClientSize.Width - 50) / n);
-        _tabChars = Math.Max(4, Math.Min(30, (per - 48) / 7));
-        foreach (TabPage p in _tabs.TabPages) SetLabel(p);
+        if (p.Tag is not IBrowserTab t) return new TabLook("", false, false, false);
+        var title = NewTabPage.IsNewTab(t.Url) ? "New tab" : t.Title;
+        return new TabLook(title.Length > 0 ? title : (t.IsPrivate ? "Private" : "New tab"), t.IsPrivate, t.IsIeMode, t is CefTab c && c.IsLoading);
     }
 
-    void SetLabel(TabPage page)
+    void SetLabel(BrowserPage page)
     {
         if (page.Tag is not IBrowserTab t) return;
-        var full = TabLabel(t);
-        var text = Short2(full, _tabChars) + "      "; // trailing room for the close button
-        if (page.Text != text) page.Text = text;
-        var tip = full + "\n" + t.Url;
-        if (page.ToolTipText != tip) page.ToolTipText = tip;
-    }
-
-    int TabAt(Point p) { for (int i = 0; i < _tabs.TabCount; i++) if (_tabs.GetTabRect(i).Contains(p)) return i; return -1; }
-    static Rectangle CloseRect(Rectangle tab) => new(tab.Right - 20, tab.Top + (tab.Height - 16) / 2, 16, 16);
-
-    void DrawTab(object? sender, DrawItemEventArgs e)
-    {
-        if (e.Index < 0 || e.Index >= _tabs.TabCount) return;
-        var page = _tabs.TabPages[e.Index];
-        if (page == _plusPage)
-        {
-            using (var pb = new SolidBrush(_isPrivateWindow ? PrivateBack : Theme.Current.TabStrip)) e.Graphics.FillRectangle(pb, e.Bounds);
-            TextRenderer.DrawText(e.Graphics, "+", _plusFont, e.Bounds, _isPrivateWindow ? Color.White : Theme.Current.TabText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            return;
-        }
-        var tab = page.Tag as IBrowserTab;
-        bool sel = e.Index == _tabs.SelectedIndex;
-        Color back = tab?.IsPrivate == true ? PrivateTab : tab?.IsIeMode == true && !Theme.Current.Dark ? IeTabColor : sel ? Theme.Current.TabActive : Theme.Current.TabInactive;
-        Color fore = tab?.IsPrivate == true ? Color.White : sel ? Theme.Current.TabActiveText : Theme.Current.TabText;
-        using (var b = new SolidBrush(back)) e.Graphics.FillRectangle(b, e.Bounds);
-        if (sel) using (var p = new Pen(tab?.IsPrivate == true ? Color.White : Theme.Current.Border, 2)) e.Graphics.DrawLine(p, e.Bounds.Left + 2, e.Bounds.Bottom - 2, e.Bounds.Right - 2, e.Bounds.Bottom - 2);
-        var textRect = new Rectangle(e.Bounds.Left, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 22), e.Bounds.Height);
-        TextRenderer.DrawText(e.Graphics, page.Text.TrimEnd(), Font, textRect, fore, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.LeftAndRightPadding | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(e.Graphics, "\u00d7", Font, CloseRect(e.Bounds), fore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        var look = LookOf(page);
+        page.Tip = (page.Pinned ? "Pinned: " : "") + look.Title + "\n" + (NewTabPage.IsNewTab(t.Url) ? "New tab page" : t.Url);
+        _strip.Invalidate();
     }
 
     public bool IsForegroundTab(CefTab t) => ActiveForm == this && WindowState != FormWindowState.Minimized && Current == t;
 
-    void CloseCurrentTab() { if (_tabs.SelectedTab != null) CloseTab(_tabs.SelectedTab); }
+    void CloseCurrentTab() { if (SelectedPage != null) CloseTab(SelectedPage); }
 
-    void CloseTab(TabPage tp)
+    void CloseTab(BrowserPage tp)
     {
-        if (tp == _plusPage) return;
         var t = tp.Tag as IBrowserTab;
-        if (t != null) Diag.Log("tabs", "closed " + (t.IsIeMode ? "IE-mode " : "") + (_hidden.Contains(tp) ? "hidden " : "") + "tab " + DiagUrl(t.Url, t.IsPrivate));
+        if (t != null)
+        {
+            Diag.Log("tabs", "closed " + (t.IsIeMode ? "IE-mode " : "") + (_hidden.Contains(tp) ? "hidden " : "") + (tp.Pinned ? "pinned " : "") + "tab " + DiagUrl(t.Url, t.IsPrivate));
+            if (!t.IsPrivate && !_isPrivateWindow) { AppState.Closed.Push(t.Url, t.Title, t.IsIeMode, false); AppState.SaveClosed(); } // private tabs are never recorded
+        }
         if (_hidden.Remove(tp)) { t?.Close(); tp.Dispose(); UpdateHiddenButton(); return; }
         SelectNeighbour(tp);
-        _tabs.TabPages.Remove(tp);
+        _strip.Pages.Remove(tp);
+        _content.Controls.Remove(tp);
         t?.Close();
         tp.Dispose();
+        if (tp.Pinned) SavePinned();
         if (RealCount == 0) { if (_hidden.Count > 0) ShowHidden(_hidden[0]); else { Close(); return; } }
-        FitTabs();
+        _strip.Invalidate();
     }
 
-    /// <summary>Before removing the selected tab, select the one to its left (or right) so the "+" page never gets selected.</summary>
-    void SelectNeighbour(TabPage tp)
+    /// <summary>Ctrl+Shift+T or Menu > Recently closed: reopens the newest closed tab (or the one picked).</summary>
+    void ReopenClosed(ClosedTabs.Entry? pick = null)
     {
-        if (_tabs.SelectedTab != tp) return;
-        int i = _tabs.TabPages.IndexOf(tp);
-        TabPage? next = i > 0 ? _tabs.TabPages[i - 1] : (i + 1 < RealCount ? _tabs.TabPages[i + 1] : null);
-        if (next != null) _tabs.SelectedTab = next;
+        var e = pick != null ? (AppState.Closed.Take(pick) ? pick : null) : AppState.Closed.Pop();
+        if (e == null) { _status.Text = "No recently closed tabs."; return; }
+        AppState.SaveClosed();
+        Diag.Log("tabs", "reopened closed tab " + e.Url);
+        OpenTab(e.Url, forceIe: e.Ie);
+    }
+
+    /// <summary>Before removing the selected tab, select the one to its left (or right).</summary>
+    void SelectNeighbour(BrowserPage tp)
+    {
+        if (_strip.Selected != tp) return;
+        int i = _strip.Pages.IndexOf(tp);
+        BrowserPage? next = i > 0 ? _strip.Pages[i - 1] : (i + 1 < _strip.Pages.Count ? _strip.Pages[i + 1] : null);
+        if (next != null) SelectPage(next); else _strip.Selected = null;
+    }
+
+    static string SessionLine(IBrowserTab t, bool hidden) => (t.IsIeMode ? "ie\t" : "web\t") + t.Url + (hidden ? "\thidden" : "");
+
+    /// <summary>Pinned tabs are kept in pinned.txt (normal tabs only, never private) and always come back at startup.</summary>
+    void SavePinned()
+    {
+        if (_isPrivateWindow) return;
+        var lines = _strip.Pages.Where(p => p.Pinned).Select(p => p.Tag as IBrowserTab).Where(t => t != null && !t.IsPrivate && t.Url.StartsWith("http")).Select(t => SessionLine(t!, false));
+        AppPaths.WriteText(AppPaths.Pinned, string.Join("\n", lines));
     }
 
     void OnClosing(object? s, FormClosingEventArgs e)
@@ -295,27 +338,50 @@ sealed class MainForm : Form
         // Session restore covers normal tabs of the last normal window only; private tabs are never saved.
         if (!_isPrivateWindow && AppState.Windows.Count(w => !w._isPrivateWindow) == 1)
         {
-            var lines = _tabs.TabPages.Cast<TabPage>().Select(p => (p, hid: false)).Concat(_hidden.Select(p => (p, hid: true)))
+            SavePinned();
+            var lines = _strip.Pages.Where(p => !p.Pinned).Select(p => (p, hid: false)).Concat(_hidden.Select(p => (p, hid: true)))
                 .Select(x => (t: x.p.Tag as IBrowserTab, x.hid)).Where(x => x.t != null && !x.t.IsPrivate && x.t.Url.StartsWith("http"))
-                .Select(x => (x.t!.IsIeMode ? "ie\t" : "web\t") + x.t.Url + (x.hid ? "\thidden" : ""));
+                .Select(x => SessionLine(x.t!, x.hid));
             AppPaths.WriteText(AppPaths.Session, string.Join("\n", lines));
         }
-        foreach (var tp in _tabs.TabPages.Cast<TabPage>().Concat(_hidden).ToList()) { (tp.Tag as IBrowserTab)?.Close(); }
+        foreach (var tp in AllPages.ToList()) { (tp.Tag as IBrowserTab)?.Close(); }
     }
 
     public void RestoreSessionOrHome()
     {
-        var toHide = new List<TabPage>();
+        var toHide = new List<BrowserPage>();
+        int pinned = 0, restored = 0;
         if (!_isPrivateWindow)
-            foreach (var line in AppPaths.ReadText(AppPaths.Session).Split('\n'))
+        {
+            foreach (var line in AppPaths.ReadText(AppPaths.Pinned).Split('\n'))
             {
                 var p = line.TrimEnd('\r').Split('\t');
                 if (p.Length < 2 || !p[1].StartsWith("http")) continue;
-                OpenTab(p[1], forceIe: p[0] == "ie");
-                if (p.Length > 2 && p[2] == "hidden" && _tabs.SelectedTab != null) toHide.Add(_tabs.SelectedTab);
+                OpenTab(p[1], forceIe: p[0] == "ie", pinned: true); pinned++;
             }
+            if (AppState.RestoreSession)
+                foreach (var line in AppPaths.ReadText(AppPaths.Session).Split('\n'))
+                {
+                    var p = line.TrimEnd('\r').Split('\t');
+                    if (p.Length < 2 || !p[1].StartsWith("http")) continue;
+                    OpenTab(p[1], forceIe: p[0] == "ie"); restored++;
+                    if (p.Length > 2 && p[2] == "hidden" && SelectedPage != null) toHide.Add(SelectedPage);
+                }
+        }
+        Diag.Log("tabs", "startup: " + pinned + " pinned tab(s), " + (AppState.RestoreSession ? restored + " tab(s) restored from the last session" : "session restore off"));
         foreach (var tp in toHide) HideTab(tp);
-        if (RealCount == 0) OpenTab(HomeUrl);
+        if (_strip.Pages.All(p => p.Pinned)) OpenTab(NewTabUrl);
+    }
+
+    void TogglePin(BrowserPage tp)
+    {
+        if (tp.Tag is not IBrowserTab t) return;
+        if (t.IsPrivate || _isPrivateWindow) { MessageBox.Show(this, "Private tabs can't be pinned (they are never saved).", "Pin tab"); return; }
+        _strip.Pages.Remove(tp);
+        tp.Pinned = !tp.Pinned;
+        InsertPage(tp, tp.Pinned ? _strip.Pages.Count(p => p.Pinned) : _strip.Pages.Count);
+        Diag.Log("tabs", (tp.Pinned ? "pinned " : "unpinned ") + "tab " + t.Url);
+        SavePinned(); SetLabel(tp); _strip.Invalidate();
     }
 
     // ----- navigation -----
@@ -330,24 +396,116 @@ sealed class MainForm : Form
         Current?.View.Focus();
     }
 
+    // ----- keyboard shortcuts (from the window and, via TabKeyHandler, from inside pages) -----
+
+    static readonly HashSet<Keys> Shortcuts = new()
+    {
+        Keys.Control | Keys.T, Keys.Control | Keys.Shift | Keys.T, Keys.Control | Keys.Shift | Keys.N, Keys.Control | Keys.N, Keys.Control | Keys.W,
+        Keys.Control | Keys.L, Keys.F6, Keys.F5, Keys.Alt | Keys.Left, Keys.Alt | Keys.Right, Keys.Control | Keys.D, Keys.Control | Keys.F, Keys.F3, Keys.Shift | Keys.F3,
+        Keys.Control | Keys.P, Keys.Control | Keys.Tab, Keys.Control | Keys.Shift | Keys.Tab,
+        Keys.Control | Keys.Oemplus, Keys.Control | Keys.Shift | Keys.Oemplus, Keys.Control | Keys.Add, Keys.Control | Keys.OemMinus, Keys.Control | Keys.Subtract,
+        Keys.Control | Keys.D0, Keys.Control | Keys.NumPad0,
+    };
+    public static bool IsShortcut(Keys k) => Shortcuts.Contains(k);
+
+    public void RunShortcut(Keys k, CefTab? from = null)
+    {
+        if (from != null && from != Current) return;
+        switch (k)
+        {
+            case Keys.Control | Keys.T: OpenTab(NewTabUrl); break;
+            case Keys.Control | Keys.Shift | Keys.T: ReopenClosed(); break;
+            case Keys.Control | Keys.Shift | Keys.N: OpenNewWindow(NewTabUrl, true); break;
+            case Keys.Control | Keys.N: OpenNewWindow(NewTabUrl, false); break;
+            case Keys.Control | Keys.W: CloseCurrentTab(); break;
+            case Keys.Control | Keys.L: case Keys.F6: _address.Focus(); _address.SelectAll(); break;
+            case Keys.F5: Current?.Reload(); break;
+            case Keys.Alt | Keys.Left: Current?.GoBack(); break;
+            case Keys.Alt | Keys.Right: Current?.GoForward(); break;
+            case Keys.Control | Keys.D: ToggleBookmark(); break;
+            case Keys.Control | Keys.F: OpenFind(); break;
+            case Keys.F3: if (Current is CefTab f3 && _find.Visible && _find.Text2.Length > 0) f3.Find(_find.Text2, true, false, true); else OpenFind(); break;
+            case Keys.Shift | Keys.F3: if (Current is CefTab sf3 && _find.Visible && _find.Text2.Length > 0) sf3.Find(_find.Text2, false, false, true); break;
+            case Keys.Control | Keys.P: PrintCurrent(); break;
+            case Keys.Control | Keys.Tab: CycleTab(1); break;
+            case Keys.Control | Keys.Shift | Keys.Tab: CycleTab(-1); break;
+            case Keys.Control | Keys.Oemplus: case Keys.Control | Keys.Shift | Keys.Oemplus: case Keys.Control | Keys.Add: ZoomCurrent(1, "Ctrl +"); break;
+            case Keys.Control | Keys.OemMinus: case Keys.Control | Keys.Subtract: ZoomCurrent(-1, "Ctrl -"); break;
+            case Keys.Control | Keys.D0: case Keys.Control | Keys.NumPad0: ZoomCurrent(0, "Ctrl 0"); break;
+        }
+    }
+
+    void CycleTab(int dir)
+    {
+        int n = _strip.Pages.Count; if (n < 2 || SelectedPage == null) return;
+        int i = _strip.Pages.IndexOf(SelectedPage);
+        SelectPage(_strip.Pages[(i + dir + n) % n]);
+    }
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        switch (keyData)
-        {
-            case Keys.Control | Keys.T: OpenTab(HomeUrl); return true;
-            case Keys.Control | Keys.Shift | Keys.N: OpenNewWindow(HomeUrl, true); return true;
-            case Keys.Control | Keys.N: OpenNewWindow(HomeUrl, false); return true;
-            case Keys.Control | Keys.W: CloseCurrentTab(); return true;
-            case Keys.Control | Keys.L: case Keys.F6: _address.Focus(); _address.SelectAll(); return true;
-            case Keys.F5: Current?.Reload(); return true;
-            case Keys.Alt | Keys.Left: Current?.GoBack(); return true;
-            case Keys.Alt | Keys.Right: Current?.GoForward(); return true;
-            case Keys.Control | Keys.D: ToggleBookmark(); return true;
-            case Keys.Control | Keys.Tab: if (RealCount > 1) _tabs.SelectedIndex = (_tabs.SelectedIndex + 1) % RealCount; return true;
-            case Keys.Control | Keys.Shift | Keys.Tab: if (RealCount > 1) _tabs.SelectedIndex = (_tabs.SelectedIndex + RealCount - 1) % RealCount; return true;
-            case Keys.Escape when _immersive: (Current as IeTab)?.Fullscreen?.RequestExit(); ExitImmersive(); return true;
-        }
+        if (keyData == Keys.Escape && _immersive) { (Current as IeTab)?.Fullscreen?.RequestExit(); ExitImmersive(); return true; }
+        if (keyData == Keys.Escape && _find.Visible && _find.ContainsFocus) { CloseFind(); return true; }
+        if (IsShortcut(keyData)) { RunShortcut(keyData); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // ----- zoom (per tab), find, print -----
+
+    void ZoomCurrent(int dir, string how)
+    {
+        if (Current is not CefTab t) { _status.Text = "Zoom isn't available in IE mode."; return; }
+        var pct = t.ChangeZoom(dir, how);
+        _status.Text = "Zoom for this tab: " + pct + "%" + (pct == AppState.DefaultZoom ? " (default)" : "");
+        UpdateZoomButton();
+    }
+
+    void UpdateZoomButton()
+    {
+        var pct = Current is CefTab t ? t.ZoomPercent : AppState.DefaultZoom;
+        bool show = Current is CefTab && pct != 100;
+        var text = pct + "%";
+        if (_zoomBtn.Text != text) _zoomBtn.Text = text;
+        if (_zoomBtn.Visible != show) { _zoomBtn.Visible = show; FitAddress(); }
+    }
+
+    void OpenFind()
+    {
+        if (Current is not CefTab && !Program.UiPreview) { MessageBox.Show(this, "Find in page isn't available in IE mode.", "Find"); return; }
+        Diag.Log("find", "find bar opened");
+        _find.ApplyTheme();
+        _find.Open();
+    }
+
+    void CloseFind()
+    {
+        foreach (var ct in CefTabs) ct.StopFind();
+        _find.Visible = false;
+        Diag.Log("find", "find bar closed");
+        Current?.View.Focus();
+    }
+
+    void PrintCurrent()
+    {
+        if (Current is not CefTab t) { MessageBox.Show(this, "Printing isn't available in IE mode from Lean Browser. Use the CCTV viewer's own print/snapshot buttons.", "Print"); return; }
+        t.Print();
+    }
+
+    async Task SavePdfCurrent()
+    {
+        if (Current is not CefTab t) { MessageBox.Show(this, "Save as PDF isn't available in IE mode.", "Save as PDF"); return; }
+        var name = string.Join("_", (t.Title.Length > 0 ? t.Title : "page").Split(Path.GetInvalidFileNameChars())).Trim();
+        if (name.Length > 80) name = name.Substring(0, 80);
+        using var dlg = new SaveFileDialog { Filter = "PDF document (*.pdf)|*.pdf", FileName = name + ".pdf", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _status.Text = "Saving PDF...";
+        try
+        {
+            var ok = await t.SavePdfAsync(dlg.FileName);
+            _status.Text = ok ? "Saved " + Path.GetFileName(dlg.FileName) : "Couldn't save the PDF.";
+            Diag.Log("print", ok ? "saved page as PDF (" + new FileInfo(dlg.FileName).Length / 1024 + " KB)" : "save as PDF failed", ok ? DiagLevel.Ok : DiagLevel.Error);
+        }
+        catch (Exception ex) { _status.Text = "Couldn't save the PDF: " + ex.Message; Diag.Log("print", "save as PDF failed: " + ex.Message, DiagLevel.Error); }
     }
 
     // ----- chrome updates -----
@@ -356,35 +514,45 @@ sealed class MainForm : Form
     {
         var c = Current;
         if (c == null) return;
-        if (!_address.Focused) _address.Text = c.Url;
+        if (!_address.Focused) _address.Text = NewTabPage.IsNewTab(c.Url) ? "" : c.Url;
         _star.Text = AppState.Bookmarks.Contains(c.Url) ? "\u2605" : "\u2606";
         bool cef = c is CefTab;
         _shield.Enabled = cef; _autoRefresh.Enabled = cef;
 #if !STANDARD
         _filters.Enabled = cef;
+        UpdateTmButtons();
 #endif
         _shield.Text = !cef ? "Shield: n/a" : AppState.Sites.IsBlockingEnabled(c.Url) ? "Shield: On" : "Shield: Off";
         _ie.Enabled = !_isPrivateWindow && !c.IsPrivate;
         _ie.ToolTipText = _ie.Enabled ? "Open this site in IE mode for the Hikvision plugin" : "IE mode isn't available for private tabs (MSHTML shares the normal Windows cookie store).";
-        Text = c.Title + (_isPrivateWindow ? " - Lean Browser (Private)" : " - Lean Browser");
+        Text = (NewTabPage.IsNewTab(c.Url) ? "New tab" : c.Title) + (_isPrivateWindow ? " - Lean Browser (Private)" : " - Lean Browser");
+        UpdateZoomButton();
         UpdateLive();
     }
 
+    /// <summary>One consistent header in every theme: strip, toolbar and bookmarks bar share the theme's panel colours
+    /// (private windows stay purple). Nothing is left white.</summary>
     void ApplyThemeChrome()
     {
         if (IsDisposed) return;
         var p = Theme.Current;
         BackColor = p.Window;
-        _tabs.BackColor = p.TabStrip;
-        if (!_isPrivateWindow)
+        _content.BackColor = p.Window;
+        var strips = new ToolStrip[] { _nav, _bmBar, _statusBar };
+        foreach (var ts in strips)
         {
-            _nav.BackColor = _tools.BackColor = _statusBar.BackColor = p.Panel;
-            foreach (ToolStripItem i in _nav.Items.Cast<ToolStripItem>().Concat(_tools.Items.Cast<ToolStripItem>())) if (i is not ToolStripTextBox) i.ForeColor = p.Text;
-            _status.ForeColor = _blocked.ForeColor = p.Text;
+            ts.BackColor = _isPrivateWindow ? PrivateBack : p.Panel;
+            foreach (ToolStripItem i in ts.Items) if (i is not ToolStripTextBox) i.ForeColor = _isPrivateWindow ? Color.White : p.Text;
+            foreach (ToolStripItem i in ts.Items) if (i is ToolStripDropDownItem dd) Theme.ApplyDropDown(dd.DropDown);
+            Theme.ApplyDropDown(ts.OverflowButton.DropDown);
         }
-        foreach (ToolStripItem i in _nav.Items.Cast<ToolStripItem>().Concat(_tools.Items.Cast<ToolStripItem>())) if (i is ToolStripDropDownItem dd) Theme.ApplyDropDown(dd.DropDown);
+        _status.ForeColor = _blocked.ForeColor = _isPrivateWindow ? Color.White : p.Text;
         _address.BackColor = p.Input; _address.ForeColor = p.InputText;
-        _tabs.Invalidate(); Invalidate(true);
+        _find.ApplyTheme();
+#if !STANDARD
+        OnAlertsChanged(null, EventArgs.Empty);
+#endif
+        _strip.Invalidate(); Invalidate(true);
     }
 
     async Task PlayInPlayerAsync()
@@ -423,15 +591,15 @@ sealed class MainForm : Form
             _blocked.Text = AppState.Sites.IsBlockingEnabled(t.Url) ? $"Blocked on this page: {t.BlockedCount}" : "Shield off for this site";
             _status.Text = a.Running ? "Auto refresh: " + a.Status : (t.IsPrivate ? "Private tab: no history, cookies or storage are kept after the last private tab closes." : AdBlock.Status);
         }
-        foreach (TabPage tp in _tabs.TabPages) if (tp.Tag is IeTab ie) ie.Poll(); // MSHTML title changes don't always raise events
+        foreach (var tp in AllPages) if (tp.Tag is IeTab ie) ie.Poll(); // MSHTML title changes don't always raise events
         if (Current is IeTab) { _autoRefresh.Text = "Auto refresh"; _blocked.Text = ""; _status.Text = "IE mode (MSHTML) for the CCTV viewer. No ad blocking or other features run here."; }
     }
 
     void FitAddress()
     {
         int used = 0;
-        foreach (ToolStripItem i in _nav.Items) if (i != _address) used += i.Width + i.Margin.Horizontal;
-        _address.Width = Math.Max(200, _nav.ClientSize.Width - used - 30);
+        foreach (ToolStripItem i in _nav.Items) if (i != _address && i.Available) used += i.Width + i.Margin.Horizontal;
+        _address.Width = Math.Max(200, _nav.ClientSize.Width - used - _nav.Padding.Horizontal - 24);
     }
 
     void RefreshAutocomplete()
@@ -463,26 +631,46 @@ sealed class MainForm : Form
 
     // ----- passwords -----
 
-    void OnPasswordsChanged() { if (!IsDisposed) BeginInvoke(new Action(() => { UpdatePasswordButton(); foreach (var t in CefTabs) t.RefreshPasswordState(); if (!PasswordManager.Session.Unlocked) _saveBar.HideBar(); })); }
+    void OnPasswordsChanged()
+    {
+        if (IsDisposed || Disposing) return;
+        void Apply() { UpdatePasswordButton(); foreach (var t in CefTabs) t.RefreshPasswordState(); if (!PasswordManager.Session.Unlocked) _saveBar.HideBar(); }
+        if (!IsHandleCreated) { UpdatePasswordButton(); return; } // not shown yet: just set the label
+        if (InvokeRequired) BeginInvoke(new Action(Apply)); else Apply();
+    }
 
+    /// <summary>Unlocked: the button shows the Windows user name. Locked: "Sign in".</summary>
     void UpdatePasswordButton()
     {
-        var text = PasswordManager.Session.Unlocked ? "Signed in" : "Sign in";
-        if (_pw.Text != text) _pw.Text = text;
+        bool on = PasswordManager.Session.Unlocked;
+        var name = on ? PasswordManager.UserName : "";
+        var text = on ? Short2(name, 24) : "Sign in";
+        var tip = on ? "Passwords unlocked as " + name + ". Click to see saved logins or sign out." : "Passwords: sign in with your Windows account to unlock saved logins";
+        if (_pw.Text != text) { Diag.Log("passwords", "Sign in button now shows " + (on ? "the Windows user name (unlocked)" : "\"Sign in\" (locked)")); _pw.Text = text; FitAddress(); }
+        if (_pw.ToolTipText != tip) _pw.ToolTipText = tip;
+    }
+
+    void SignInFromMenu(string reason)
+    {
+        bool ok = PasswordManager.SignIn(this, reason);
+        UpdatePasswordButton(); // this window at once, whatever the event did
+        if (!ok) _status.Text = "Saved logins are still locked: Windows didn't verify the sign-in (details in Menu > Diagnostics, area passwords).";
     }
 
     void BuildPasswordsMenu()
     {
+        UpdatePasswordButton();
         _pw.DropDownItems.Clear();
         if (!PasswordManager.Session.Unlocked)
         {
-            Add(_pw, "Sign in with your Windows account...", () => PasswordManager.SignIn(this, "Sign in to unlock your saved logins"));
+            Add(_pw, "Sign in with your Windows account...", () => SignInFromMenu("Sign in to unlock your saved logins"));
             _pw.DropDownItems.Add(new ToolStripMenuItem("Saved logins stay locked until you sign in.") { Enabled = false });
         }
         else
         {
+            _pw.DropDownItems.Add(new ToolStripMenuItem("Unlocked as " + PasswordManager.UserName) { Enabled = false });
             Add(_pw, "Saved logins...", () => { using var f = new PasswordsForm(); f.ShowDialog(this); });
-            Add(_pw, "Sign out (lock saved logins)", PasswordManager.SignOut);
+            Add(_pw, "Sign out (lock saved logins)", () => { PasswordManager.SignOut(); UpdatePasswordButton(); });
         }
         var pm = _pw;
         Add(pm, "Auto-lock settings...", () => { if (!PasswordManager.Session.Unlocked && !PasswordManager.SignIn(this, "Sign in to change password settings")) return; using var f = new PasswordsForm(); f.ShowDialog(this); });
@@ -542,42 +730,123 @@ sealed class MainForm : Form
     void BuildMainMenu()
     {
         _menu.DropDownItems.Clear();
-        Add(_menu, "New tab (Ctrl+T)", () => OpenTab(HomeUrl));
-        if (!_isPrivateWindow) Add(_menu, "New private tab", () => OpenTab(HomeUrl, isPrivate: true));
-        Add(_menu, "New window (Ctrl+N)", () => OpenNewWindow(HomeUrl, false));
-        Add(_menu, "New private window (Ctrl+Shift+N)", () => OpenNewWindow(HomeUrl, true));
+        Add(_menu, "New tab (Ctrl+T)", () => OpenTab(NewTabUrl));
+        if (!_isPrivateWindow) Add(_menu, "New private tab", () => OpenTab(NewTabUrl, isPrivate: true));
+        Add(_menu, "New window (Ctrl+N)", () => OpenNewWindow(NewTabUrl, false));
+        Add(_menu, "New private window (Ctrl+Shift+N)", () => OpenNewWindow(NewTabUrl, true));
+        var closed = new ToolStripMenuItem("Recently closed tabs");
+        if (AppState.Closed.Items.Count == 0) closed.DropDownItems.Add(new ToolStripMenuItem("(none)") { Enabled = false });
+        else
+        {
+            Add(closed, "Reopen closed tab (Ctrl+Shift+T)", () => ReopenClosed());
+            closed.DropDownItems.Add(new ToolStripSeparator());
+            foreach (var e in AppState.Closed.Items.Take(15).ToList())
+            {
+                var entry = e;
+                var it = new ToolStripMenuItem((e.Ie ? "[IE] " : "") + Short2(e.Title.Length > 0 ? e.Title : e.Url, 60)) { ToolTipText = e.Url };
+                it.Click += (_, _) => ReopenClosed(entry);
+                closed.DropDownItems.Add(it);
+            }
+            closed.DropDownItems.Add(new ToolStripSeparator());
+            Add(closed, "Clear this list", () => { AppState.Closed.Clear(); AppState.SaveClosed(); Diag.Log("tabs", "recently closed list cleared"); });
+        }
+        _menu.DropDownItems.Add(closed);
+        var restore = new ToolStripMenuItem("Restore last session's tabs at startup") { Checked = AppState.RestoreSession };
+        restore.Click += (_, _) => { AppState.RestoreSession = !AppState.RestoreSession; Diag.Log("settings", "restore session at startup " + (AppState.RestoreSession ? "on" : "off")); };
+        _menu.DropDownItems.Add(restore);
         _menu.DropDownItems.Add(new ToolStripSeparator());
-        Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); RefreshAutocomplete(); });
+
+        Add(_menu, "Find in page... (Ctrl+F)", OpenFind);
+        Add(_menu, "Print... (Ctrl+P)", PrintCurrent);
+        Add(_menu, "Save page as PDF...", async () => await SavePdfCurrent());
+        var zoom = new ToolStripMenuItem("Zoom");
+        var cur = Current is CefTab zt ? zt.ZoomPercent : AppState.DefaultZoom;
+        zoom.DropDownItems.Add(new ToolStripMenuItem("This tab: " + cur + "%  (Ctrl+scroll, Ctrl +/-/0)") { Enabled = false });
+        Add(zoom, "Zoom in (Ctrl +)", () => ZoomCurrent(1, "menu"));
+        Add(zoom, "Zoom out (Ctrl -)", () => ZoomCurrent(-1, "menu"));
+        Add(zoom, "Reset to default (Ctrl 0)", () => ZoomCurrent(0, "menu"));
+        zoom.DropDownItems.Add(new ToolStripSeparator());
+        var def = new ToolStripMenuItem("Default page zoom for new tabs");
+        foreach (var pct in Scaling.Steps.Where(s => s >= 67 && s <= 200))
+        {
+            var v = pct;
+            var it = new ToolStripMenuItem(v + "%") { Checked = AppState.DefaultZoom == v };
+            it.Click += (_, _) => { AppState.DefaultZoom = v; Diag.Log("zoom", "default page zoom for new tabs set to " + v + "%"); UpdateZoomButton(); };
+            def.DropDownItems.Add(it);
+        }
+        Add(def, "Other...", () =>
+        {
+            var s = Prompt.Ask(this, "Default page zoom", "Default page zoom for new tabs (" + Scaling.Min + "-" + Scaling.Max + "%):", AppState.DefaultZoom.ToString());
+            if (s == null) return;
+            var v = Scaling.ParsePercent(s);
+            if (v == null) { MessageBox.Show(this, "Type a percentage, for example 90 or 110.", "Default page zoom"); return; }
+            AppState.DefaultZoom = v.Value; Diag.Log("zoom", "default page zoom for new tabs set to " + v.Value + "%");
+        });
+        zoom.DropDownItems.Add(def);
+        zoom.DropDownItems.Add(new ToolStripMenuItem("Zoom is per tab and isn't remembered per site.") { Enabled = false });
+        _menu.DropDownItems.Add(zoom);
+        _menu.DropDownItems.Add(new ToolStripSeparator());
+
+        Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); AppState.Visits.Clear(); AppState.SaveVisits(); RefreshAutocomplete(); Diag.Log("settings", "history and most-used tiles cleared"); });
+        var ntp = new ToolStripMenuItem("New tab page with tiles (bookmarks and most used)") { Checked = AppState.ShowNewTabPage };
+        ntp.Click += (_, _) => { AppState.ShowNewTabPage = !AppState.ShowNewTabPage; Diag.Log("settings", "new tab page " + (AppState.ShowNewTabPage ? "on" : "off (search engine home)")); };
+        _menu.DropDownItems.Add(ntp);
+        var bar = new ToolStripMenuItem("Show bookmarks bar") { Checked = AppState.BookmarksBar };
+        bar.Click += (_, _) => { AppState.BookmarksBar = !AppState.BookmarksBar; Diag.Log("settings", "bookmarks bar " + (AppState.BookmarksBar ? "shown" : "hidden")); foreach (var w in AppState.Windows) w._bmBar.Visible = AppState.BookmarksBar; };
+        _menu.DropDownItems.Add(bar);
 #if !STANDARD
         var tm = new ToolStripMenuItem("Totalmobile features (Auto Refresh, Job Alert, Total Filters)") { Checked = AppState.PageScriptsEnabled };
-        tm.Click += (_, _) => { AppState.PageScriptsEnabled = !AppState.PageScriptsEnabled; Diag.Log("settings", "Totalmobile features " + (AppState.PageScriptsEnabled ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+        tm.Click += (_, _) => { AppState.PageScriptsEnabled = !AppState.PageScriptsEnabled; Diag.Log("settings", "Totalmobile features " + (AppState.PageScriptsEnabled ? "on" : "off")); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
+        Add(_menu, "Totalmobile site address...", EditTotalmobileSites);
         if (Current is CefTab alsoTab && SiteGate.HostOf(alsoTab.Url) is string alsoHost && alsoHost.Length > 0 && !SiteGate.IsTotalmobileHost(alsoHost))
         {
             var also = new ToolStripMenuItem("Also run Job Alert and Total Filters on " + alsoHost) { Checked = SiteGate.IsAlsoSite(alsoTab.Url) };
-            also.Click += (_, _) => { SiteGate.SetAlsoSite(alsoTab.Url, !SiteGate.IsAlsoSite(alsoTab.Url)); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+            also.Click += (_, _) => { SiteGate.SetAlsoSite(alsoTab.Url, !SiteGate.IsAlsoSite(alsoTab.Url)); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
             _menu.DropDownItems.Add(also);
         }
 #else
         var tm = new ToolStripMenuItem("Page scripts (Auto Refresh)") { Checked = AppState.PageScriptsEnabled };
-        tm.Click += (_, _) => { AppState.PageScriptsEnabled = !AppState.PageScriptsEnabled; Diag.Log("settings", "Auto Refresh scripts " + (AppState.PageScriptsEnabled ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+        tm.Click += (_, _) => { AppState.PageScriptsEnabled = !AppState.PageScriptsEnabled; Diag.Log("settings", "Auto Refresh scripts " + (AppState.PageScriptsEnabled ? "on" : "off")); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
 #endif
         var ryd = new ToolStripMenuItem("Show YouTube dislikes (Return YouTube Dislike)") { Checked = AppState.ShowDislikes };
-        ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; Diag.Log("settings", "YouTube dislikes " + (AppState.ShowDislikes ? "on" : "off")); BuildMainMenu(); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
+        ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; Diag.Log("settings", "YouTube dislikes " + (AppState.ShowDislikes ? "on" : "off")); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
         _menu.DropDownItems.Add(ryd);
         var themeMenu = new ToolStripMenuItem("Theme");
         foreach (var (key, label) in new[] { ("system", "System (follow Windows light/dark)"), ("light", "Light"), ("dark", "Dark"), ("ledger", "Ledger") })
         {
             var ti = new ToolStripMenuItem(label) { Checked = Theme.Choice == key };
-            ti.Click += (_, _) => { Diag.Log("menus", "Theme > " + label); Theme.Choice = key; BuildMainMenu(); };
+            ti.Click += (_, _) => { Diag.Log("menus", "Theme > " + label); Theme.Choice = key; };
             themeMenu.DropDownItems.Add(ti);
         }
         _menu.DropDownItems.Add(themeMenu);
+        _menu.DropDownItems.Add(new ToolStripSeparator());
         Add(_menu, "Diagnostics...", ShowDiagnostics);
         Add(_menu, "Open data folder", () => ProcessGroup.OpenOutsideJob("explorer.exe", AppPaths.Root));
-        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.4.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser" +
+#if !STANDARD
+            " Total" +
+#endif
+            " 0.5.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+        foreach (ToolStripItem i in _menu.DropDownItems) if (i is ToolStripMenuItem mi && mi.HasDropDownItems) MenuFit.Hook(mi, this, submenu: true);
+        Theme.ApplyDropDown(_menu.DropDown);
     }
+
+#if !STANDARD
+    /// <summary>"Totalmobile site address": host patterns (e.g. *.clouddialogs.com or connect-28b.clouddialogs.com). Full URLs are fine:
+    /// only the host is kept, so path changes at the back end of the URL don't matter.</summary>
+    void EditTotalmobileSites()
+    {
+        var s = Prompt.Ask(this, "Totalmobile site address", "Sites where Job Alert and Total Filters run, besides the built-in Totalmobile domains.\nSeparate with commas. *.example.com covers every subdomain; a full address is fine (only the host is used).", SiteGate.SitesText);
+        if (s == null) return;
+        var ps = HostPatterns.Parse(s);
+        if (ps.Count == 0 && s.Trim().Length > 0) { MessageBox.Show(this, "That doesn't look like a site address. Example: *.clouddialogs.com", "Totalmobile site address"); return; }
+        SiteGate.SitesText = s;
+        MessageBox.Show(this, "Saved: " + (ps.Count == 0 ? "(none)" : HostPatterns.Format(ps)) + "\n\nTakes effect on the next page load.", "Totalmobile site address");
+        UpdateChrome();
+    }
+#endif
 
     static void Add(ToolStripDropDownItem m, string text, Action a)
     {
@@ -586,22 +855,162 @@ sealed class MainForm : Form
         m.DropDownItems.Add(i);
     }
 
+    // ----- bookmarks: the Bookmarks menu (everything, by folder) and the bookmarks bar; right-click any bookmark for more -----
+
     void BuildBookmarksMenu()
     {
         _bookmarksMenu.DropDownItems.Clear();
         Add(_bookmarksMenu, "Bookmark this page (Ctrl+D)", ToggleBookmark);
+        Add(_bookmarksMenu, "New folder...", NewBookmarkFolder);
         _bookmarksMenu.DropDownItems.Add(new ToolStripSeparator());
-        if (AppState.Bookmarks.Items.Count == 0) _bookmarksMenu.DropDownItems.Add(new ToolStripMenuItem("(none yet)") { Enabled = false });
-        foreach (var b in AppState.Bookmarks.Items)
+        if (AppState.Bookmarks.Items.Count == 0 && AppState.Bookmarks.Folders.Count == 0) _bookmarksMenu.DropDownItems.Add(new ToolStripMenuItem("(none yet)") { Enabled = false });
+        foreach (var f in AppState.Bookmarks.Folders)
         {
-            var u = b.Url;
-            var item = new ToolStripMenuItem(Short(b.Title)) { ToolTipText = u };
-            item.Click += (_, _) => Go(u);
-            var del = new ToolStripMenuItem("Delete"); del.Click += (_, _) => { AppState.Bookmarks.Remove(u); AppState.SaveBookmarks(); };
-            var newTab = new ToolStripMenuItem("Open in new tab"); newTab.Click += (_, _) => OpenTab(u);
-            item.DropDownItems.AddRange(new ToolStripItem[] { newTab, del });
-            _bookmarksMenu.DropDownItems.Add(item);
+            var fi = new ToolStripMenuItem(f) { ToolTipText = "Folder. Right-click for folder options" };
+            FillFolder(fi.DropDownItems, f);
+            var folder = f;
+            fi.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowFolderMenu(folder); };
+            _bookmarksMenu.DropDownItems.Add(fi);
         }
+        FillFolder(_bookmarksMenu.DropDownItems, "");
+        foreach (ToolStripItem i in _bookmarksMenu.DropDownItems) if (i is ToolStripMenuItem mi && mi.HasDropDownItems) MenuFit.Hook(mi, this, submenu: true);
+        Theme.ApplyDropDown(_bookmarksMenu.DropDown);
+        BuildBookmarksBar();
+    }
+
+    void FillFolder(ToolStripItemCollection items, string folder)
+    {
+        var list = AppState.Bookmarks.InFolder(folder).ToList();
+        if (folder.Length > 0 && list.Count == 0) items.Add(new ToolStripMenuItem("(empty)") { Enabled = false });
+        foreach (var b in list)
+        {
+            var bm = b;
+            var item = new ToolStripMenuItem(Short(b.Title)) { ToolTipText = b.Url + "\nRight-click for more" };
+            item.MouseDown += (_, e) => _menuButton = e.Button;
+            item.MouseUp += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Right) { var at = Cursor.Position; CloseMenus(); BeginInvoke(new Action(() => ShowBookmarkMenu(bm, at))); }
+                else if (e.Button == MouseButtons.Middle) { CloseMenus(); OpenTab(bm.Url); }
+            };
+            // a right or middle click on a menu item also raises Click; only a left click (or Enter) opens the bookmark here
+            item.Click += (_, _) => { var b = _menuButton; _menuButton = MouseButtons.Left; if (b == MouseButtons.Left) Go(bm.Url); };
+            items.Add(item);
+        }
+    }
+
+    MouseButtons _menuButton = MouseButtons.Left;
+    void CloseMenus() { _bookmarksMenu.DropDown.Close(); foreach (ToolStripItem i in _bmBar.Items) if (i is ToolStripDropDownItem d) d.DropDown.Close(); }
+
+    void BuildBookmarksBar()
+    {
+        _bmBar.Items.Clear();
+        _bmBar.Items.Add(_bookmarksMenu);
+        _bmBar.Items.Add(new ToolStripSeparator());
+        foreach (var f in AppState.Bookmarks.Folders)
+        {
+            var folder = f;
+            var dd = new ToolStripDropDownButton(Short2(f, 24)) { ToolTipText = f + "\nRight-click for folder options" };
+            FillFolder(dd.DropDownItems, f);
+            dd.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowFolderMenu(folder); };
+            _bmBar.Items.Add(dd);
+            MenuFit.Hook(dd, this, submenu: false);
+            Theme.ApplyDropDown(dd.DropDown);
+        }
+        foreach (var b in AppState.Bookmarks.InFolder("").ToList())
+        {
+            var bm = b;
+            var btn = new ToolStripButton(Short2(b.Title, 24)) { ToolTipText = b.Title + "\n" + b.Url + "\nRight-click for more" };
+            btn.MouseUp += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Left) Go(bm.Url);
+                else if (e.Button == MouseButtons.Middle) OpenTab(bm.Url);
+                else if (e.Button == MouseButtons.Right) ShowBookmarkMenu(bm, Cursor.Position);
+            };
+            _bmBar.Items.Add(btn);
+        }
+        if (AppState.Bookmarks.Items.Count == 0) _bmBar.Items.Add(new ToolStripLabel("Bookmarks you add (Ctrl+D) appear here") { Enabled = false });
+        var p = Theme.Current;
+        _bmBar.MouseUp -= OnBarMouseUp; _bmBar.MouseUp += OnBarMouseUp;
+        foreach (ToolStripItem i in _bmBar.Items) if (i is not ToolStripTextBox) i.ForeColor = _isPrivateWindow ? Color.White : p.Text;
+        Theme.ApplyDropDown(_bmBar.OverflowButton.DropDown);
+    }
+
+    void OnBarMouseUp(object? s, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Right || _bmBar.GetItemAt(e.Location) != null) return;
+        var m = new ContextMenuStrip();
+        var nf = new ToolStripMenuItem("New folder..."); nf.Click += (_, _) => BeginInvoke(new Action(NewBookmarkFolder)); m.Items.Add(nf);
+        var add = new ToolStripMenuItem("Bookmark this page"); add.Click += (_, _) => BeginInvoke(new Action(ToggleBookmark)); m.Items.Add(add);
+        var hide = new ToolStripMenuItem("Hide bookmarks bar"); hide.Click += (_, _) => { AppState.BookmarksBar = false; foreach (var w in AppState.Windows) w._bmBar.Visible = false; Diag.Log("settings", "bookmarks bar hidden"); }; m.Items.Add(hide);
+        ShowMenu(m, _bmBar.PointToScreen(e.Location));
+    }
+
+    void ShowMenu(ContextMenuStrip m, Point screen)
+    {
+        Theme.ApplyDropDown(m);
+        m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
+        MenuFit.ShowAt(m, this, screen);
+    }
+
+    /// <summary>Right-click a bookmark (bar or menu): open, open in new tab, open in private tab, edit, copy link, delete, new folder.</summary>
+    void ShowBookmarkMenu(Bookmark b, Point screen)
+    {
+        Diag.Log("menus", "bookmark right-click menu opened");
+        var m = new ContextMenuStrip();
+        void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => { Diag.Log("bookmarks", text + " (bookmark menu)"); BeginInvoke(a); }; m.Items.Add(i); }
+        A("Open", () => Go(b.Url));
+        A("Open in new tab", () => OpenTab(b.Url));
+        A("Open in private tab", () => OpenTab(b.Url, isPrivate: true, forceIe: false));
+        m.Items.Add(new ToolStripSeparator());
+        A("Edit...", () => EditBookmark(b));
+        A("Copy link", () => { try { Clipboard.SetText(b.Url); _status.Text = "Link copied."; } catch (Exception ex) { _status.Text = "Couldn't copy: " + ex.Message; } });
+        A("Delete", () => { AppState.Bookmarks.Remove(b.Url); AppState.SaveBookmarks(); _status.Text = "Bookmark deleted."; });
+        m.Items.Add(new ToolStripSeparator());
+        A("New folder...", NewBookmarkFolder);
+        ShowMenu(m, screen);
+    }
+
+    void ShowFolderMenu(string folder)
+    {
+        CloseMenus();
+        var screen = Cursor.Position;
+        BeginInvoke(new Action(() =>
+        {
+            var m = new ContextMenuStrip();
+            void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => { Diag.Log("bookmarks", text + " (folder menu)"); BeginInvoke(a); }; m.Items.Add(i); }
+            var inside = AppState.Bookmarks.InFolder(folder).ToList();
+            A("Open all in new tabs (" + inside.Count + ")", () => { foreach (var b in inside) OpenTab(b.Url); }, inside.Count > 0);
+            A("Rename folder...", () =>
+            {
+                var n = Prompt.Ask(this, "Rename folder", "Folder name:", folder);
+                if (n == null) return;
+                if (!AppState.Bookmarks.RenameFolder(folder, n)) { MessageBox.Show(this, "That name is empty or already used.", "Rename folder"); return; }
+                AppState.SaveBookmarks();
+            });
+            A("Delete folder (keeps its bookmarks)", () => { AppState.Bookmarks.DeleteFolder(folder); AppState.SaveBookmarks(); });
+            m.Items.Add(new ToolStripSeparator());
+            A("New folder...", NewBookmarkFolder);
+            ShowMenu(m, screen);
+        }));
+    }
+
+    void NewBookmarkFolder()
+    {
+        var n = Prompt.Ask(this, "New folder", "Folder name:", "New folder");
+        if (n == null) return;
+        if (!AppState.Bookmarks.AddFolder(n)) { MessageBox.Show(this, "That name is empty or already used.", "New folder"); return; }
+        Diag.Log("bookmarks", "folder created");
+        AppState.SaveBookmarks();
+    }
+
+    void EditBookmark(Bookmark b)
+    {
+        using var f = new BookmarkEditForm(b.Title, b.Url, b.Folder, AppState.Bookmarks.Folders);
+        if (f.ShowDialog(this) != DialogResult.OK) return;
+        var url = f.Url.Contains("://") ? f.Url : "https://" + f.Url;
+        if (!AppState.Bookmarks.Update(b.Url, f.Title, url, f.Folder)) { MessageBox.Show(this, "Couldn't save: the address is empty or another bookmark already has it.", "Edit bookmark"); return; }
+        Diag.Log("bookmarks", "bookmark edited");
+        AppState.SaveBookmarks();
     }
 
     void ToggleBookmark()
@@ -645,7 +1054,11 @@ sealed class MainForm : Form
 
     void ShowAutoRefresh(CefTab t)
     {
-        if (!t.AutoRefresh.Running) t.AutoRefresh.LoadSiteOptions(looksLikeOrdersScreen: t.Url.IndexOf(string.Concat("total", "mobile"), StringComparison.OrdinalIgnoreCase) >= 0 || t.Url.IndexOf(".aspx", StringComparison.OrdinalIgnoreCase) >= 0);
+        if (!t.AutoRefresh.Running) t.AutoRefresh.LoadSiteOptions(looksLikeOrdersScreen:
+#if !STANDARD
+            SiteGate.TotalmobileAllowed(t.Url, t.Url) ||
+#endif
+            t.Url.IndexOf(".aspx", StringComparison.OrdinalIgnoreCase) >= 0);
         new AutoRefreshForm(t).Show(this);
     }
 
@@ -746,19 +1159,20 @@ sealed class MainForm : Form
         }
     }
 
-    void ReplaceCurrent(string url, bool ie) { if (_tabs.SelectedTab is TabPage tp && tp.Tag is IBrowserTab) ReplaceTab(tp, url, ie); else OpenTab(url, forceIe: ie); }
+    void ReplaceCurrent(string url, bool ie) { if (SelectedPage is BrowserPage tp && tp.Tag is IBrowserTab) ReplaceTab(tp, url, ie); else OpenTab(url, forceIe: ie); }
 
     /// <summary>Reloads a tab's page in the other engine, in the same strip position.</summary>
-    void ReplaceTab(TabPage old, string url, bool ie)
+    void ReplaceTab(BrowserPage old, string url, bool ie)
     {
-        int idx = _tabs.TabPages.IndexOf(old);
+        int idx = _strip.Pages.IndexOf(old);
         Diag.Log("tabs", "switched tab to " + (ie ? "IE mode " : "normal mode ") + url);
-        OpenTab(url, forceIe: ie, at: idx);
-        _tabs.TabPages.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose();
-        FitTabs();
+        OpenTab(url, forceIe: ie, at: idx, pinned: old.Pinned);
+        _strip.Pages.Remove(old); _content.Controls.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose();
+        if (old.Pinned) SavePinned();
+        _strip.Invalidate();
     }
 
-    void SwitchEngine(TabPage tp, bool toIe)
+    void SwitchEngine(BrowserPage tp, bool toIe)
     {
         if (tp.Tag is not IBrowserTab t) return;
         var url = t.Url;
@@ -767,26 +1181,17 @@ sealed class MainForm : Form
         ReplaceTab(tp, url, toIe);
     }
 
-    // ----- tab strip: close buttons, right-click menu, hidden tabs -----
+    // ----- tab strip: right-click menu, tab list, hidden tabs -----
 
-    void OnTabMouseUp(object? s, MouseEventArgs e)
-    {
-        int i = TabAt(e.Location);
-        if (i < 0 || _tabs.TabPages[i] == _plusPage) return;
-        var page = _tabs.TabPages[i];
-        if (e.Button == MouseButtons.Middle) CloseTab(page);
-        else if (e.Button == MouseButtons.Left && CloseRect(_tabs.GetTabRect(i)).Contains(e.Location)) CloseTab(page);
-        else if (e.Button == MouseButtons.Right) ShowTabMenu(page, _tabs.PointToScreen(e.Location));
-    }
-
-    void ShowTabMenu(TabPage tp, Point screen)
+    void ShowTabMenu(BrowserPage tp, Point screen)
     {
         if (tp.Tag is not IBrowserTab t) return;
         Diag.Log("menus", "tab right-click menu opened");
         var m = new ContextMenuStrip();
         void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => BeginInvoke(a); m.Items.Add(i); }
         A("Reload", () => t.Reload());
-        A("Duplicate", () => { Diag.Log("tabs", "duplicated tab " + DiagUrl(t.Url, t.IsPrivate)); OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _tabs.TabPages.IndexOf(tp) + 1); }, t.Url.StartsWith("http"));
+        A("Duplicate", () => { Diag.Log("tabs", "duplicated tab " + DiagUrl(t.Url, t.IsPrivate)); OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _strip.Pages.IndexOf(tp) + 1); }, t.Url.StartsWith("http") || NewTabPage.IsNewTab(t.Url));
+        A(tp.Pinned ? "Unpin tab" : "Pin tab", () => TogglePin(tp), !t.IsPrivate && !_isPrivateWindow);
         A("Hide tab (keeps running)", () => HideTab(tp));
         if (t.IsIeMode) A("Switch to normal mode", () => SwitchEngine(tp, false));
         else if (t.IsPrivate || _isPrivateWindow) A("Switch to IE mode (not in private tabs)", () => { }, false);
@@ -794,88 +1199,82 @@ sealed class MainForm : Form
         else A("Switch to IE mode", () => SwitchEngine(tp, true));
         m.Items.Add(new ToolStripSeparator());
         A("Close tab", () => CloseTab(tp));
-        A("Close other tabs", () => { foreach (var p in _tabs.TabPages.Cast<TabPage>().Where(p => p != tp && p != _plusPage).ToList()) CloseTab(p); }, RealCount > 1);
-        m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
-        MenuFit.ShowAt(m, this, screen);
+        A("Close other tabs (keeps pinned)", () => { foreach (var p in _strip.Pages.Where(p => p != tp && !p.Pinned).ToList()) CloseTab(p); }, _strip.Pages.Any(p => p != tp && !p.Pinned));
+        A("Reopen closed tab (Ctrl+Shift+T)", () => ReopenClosed(), AppState.Closed.Items.Count > 0);
+        ShowMenu(m, screen);
+    }
+
+    /// <summary>The strip's "more tabs" list (every tab, when they don't all fit) or the hidden-tabs list.</summary>
+    void ShowListMenu(Point screen, bool hiddenOnly)
+    {
+        Diag.Log("menus", hiddenOnly ? "hidden tabs menu opened" : "all tabs menu opened");
+        var m = new ContextMenuStrip();
+        IEnumerable<BrowserPage> pages = hiddenOnly ? _hidden.ToList() : _strip.Pages.ToList();
+        foreach (var tp in pages)
+        {
+            if (tp.Tag is not IBrowserTab t) continue;
+            var page = tp;
+            var label = (tp.Pinned ? "(pinned) " : "") + (t.IsIeMode ? "[IE] " : t.IsPrivate ? "[Private] " : "") + Short2(LookOf(tp).Title, 50) + (hiddenOnly ? "   \u2014   " + Short2(t.Url, 60) : "");
+            var item = new ToolStripMenuItem(label) { ToolTipText = t.Url, Checked = page == SelectedPage };
+            item.Click += (_, _) => BeginInvoke(new Action(() => { if (hiddenOnly) ShowHidden(page); else SelectPage(page); }));
+            m.Items.Add(item);
+        }
+        if (hiddenOnly && _hidden.Count > 0) { m.Items.Add(new ToolStripSeparator()); var all = new ToolStripMenuItem("Show all"); all.Click += (_, _) => BeginInvoke(new Action(() => { foreach (var tp in _hidden.ToList()) ShowHidden(tp); })); m.Items.Add(all); }
+        ShowMenu(m, screen);
     }
 
     /// <summary>Hidden tabs leave the strip but keep running: the browser control moves to an off-screen host panel,
     /// so Auto Refresh, Job Alert and a CCTV feed carry on.</summary>
-    void HideTab(TabPage tp)
+    void HideTab(BrowserPage tp)
     {
-        if (tp == _plusPage || tp.Tag is not IBrowserTab t || _hidden.Contains(tp)) return;
-        if (RealCount <= 1) OpenTab(HomeUrl); // always keep one visible tab
+        if (tp.Tag is not IBrowserTab t || _hidden.Contains(tp)) return;
+        if (RealCount <= 1) OpenTab(NewTabUrl); // always keep one visible tab
         SelectNeighbour(tp);
-        _tabs.TabPages.Remove(tp);
+        _strip.Pages.Remove(tp);
+        _content.Controls.Remove(tp);
         _hiddenHost.Controls.Add(t.View);
         _hidden.Add(tp);
         if (t is CefTab hiddenCef) hiddenCef.SetHidden(true); // tell Chromium the page is hidden so it throttles timers/rendering
+        if (tp.Pinned) { tp.Pinned = false; SavePinned(); }
         Diag.Log("tabs", "hid tab (keeps running) " + DiagUrl(t.Url, t.IsPrivate) + "; hidden now " + _hidden.Count);
-        UpdateHiddenButton(); FitTabs();
+        UpdateHiddenButton();
     }
 
-    void ShowHidden(TabPage tp)
+    void ShowHidden(BrowserPage tp)
     {
         if (!_hidden.Remove(tp) || tp.Tag is not IBrowserTab t) return;
         tp.Controls.Add(t.View);
         if (t is CefTab shownCef) shownCef.SetHidden(false);
-        _tabs.TabPages.Insert(_tabs.TabCount - 1, tp);
-        _tabs.SelectedTab = tp;
+        InsertPage(tp, -1);
+        _content.Controls.Add(tp);
+        SelectPage(tp);
         Diag.Log("tabs", "showed hidden tab " + DiagUrl(t.Url, t.IsPrivate) + "; hidden now " + _hidden.Count);
-        SetLabel(tp); UpdateHiddenButton(); FitTabs();
+        SetLabel(tp); UpdateHiddenButton();
     }
 
-    void UpdateHiddenButton()
-    {
-        var text = "Hidden tabs (" + _hidden.Count + ")";
-        if (_hiddenBtn.Text != text) _hiddenBtn.Text = text;
-        _hiddenBtn.Enabled = _hidden.Count > 0;
-    }
+    void UpdateHiddenButton() { _strip.HiddenCount = _hidden.Count; _strip.Invalidate(); }
 
-    void BuildHiddenMenu()
-    {
-        _hiddenBtn.DropDownItems.Clear();
-        foreach (var tp in _hidden.ToList())
-        {
-            if (tp.Tag is not IBrowserTab t) continue;
-            var page = tp;
-            var item = new ToolStripMenuItem((t.IsIeMode ? "[IE] " : t.IsPrivate ? "[Private] " : "") + Short2(t.Title, 50) + "   —   " + Short2(t.Url, 60)) { ToolTipText = t.Url };
-            item.Click += (_, _) => BeginInvoke(new Action(() => ShowHidden(page)));
-            _hiddenBtn.DropDownItems.Add(item);
-        }
-        if (_hidden.Count > 0) { _hiddenBtn.DropDownItems.Add(new ToolStripSeparator()); Add(_hiddenBtn, "Show all", () => { foreach (var tp in _hidden.ToList()) ShowHidden(tp); }); }
-    }
-
-    // ----- IE plugin fullscreen: the window goes immersive (no toolbars, tab headers off-screen, covers the monitor) -----
+    // ----- IE plugin fullscreen: the window goes immersive (no header, page covers the monitor) -----
 
     void EnterImmersive(IeTab it)
     {
         if (_immersive) return;
         _immersive = true;
         _preBorder = FormBorderStyle; _preState = WindowState; _preBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-        _nav.Visible = _tools.Visible = _statusBar.Visible = false;
+        _nav.Visible = _bmBar.Visible = _statusBar.Visible = _strip.Visible = false; _find.Visible = false;
         var scr = Screen.FromControl(this).Bounds;
         FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Normal; Bounds = scr;
-        _tabs.Dock = DockStyle.None;
         LayoutImmersive();
         BeginInvoke(new Action(() => it.Fullscreen?.Fit("immersive")));
     }
 
-    void LayoutImmersive()
-    {
-        if (!_immersive) return;
-        var cs = ClientSize;
-        _tabs.Bounds = new Rectangle(0, 0, cs.Width, cs.Height);
-        var dr = _tabs.DisplayRectangle;
-        _tabs.Bounds = new Rectangle(-dr.Left, -dr.Top, cs.Width + dr.Left + (cs.Width - dr.Right), cs.Height + dr.Top + (cs.Height - dr.Bottom));
-    }
+    void LayoutImmersive() { }
 
     void ExitImmersive()
     {
         if (!_immersive) return;
         _immersive = false;
-        _tabs.Dock = DockStyle.Fill;
-        _nav.Visible = _tools.Visible = _statusBar.Visible = true;
+        _nav.Visible = _statusBar.Visible = _strip.Visible = true; _bmBar.Visible = AppState.BookmarksBar;
         FormBorderStyle = _preBorder; Bounds = _preBounds; WindowState = _preState;
     }
 
@@ -912,5 +1311,32 @@ static class Prompt
         flow.Controls.AddRange(new Control[] { new Label { Text = label, AutoSize = true }, box, row });
         f.Controls.Add(flow); f.AcceptButton = ok; f.CancelButton = cancel;
         return f.ShowDialog(owner) == DialogResult.OK ? box.Text.Trim() : null;
+    }
+}
+
+/// <summary>Edit a bookmark: name, address and folder.</summary>
+sealed class BookmarkEditForm : Form
+{
+    readonly TextBox _title = new() { Width = 380 }, _url = new() { Width = 380 };
+    readonly ComboBox _folder = new() { Width = 380, DropDownStyle = ComboBoxStyle.DropDown };
+    public string Title => _title.Text.Trim();
+    public string Url => _url.Text.Trim();
+    public string Folder => _folder.Text.Trim() == "(no folder)" ? "" : _folder.Text.Trim();
+
+    public BookmarkEditForm(string title, string url, string folder, IEnumerable<string> folders)
+    {
+        Text = "Edit bookmark"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
+        AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; StartPosition = FormStartPosition.CenterParent; Padding = new Padding(10);
+        Load += (_, _) => Theme.Register(this);
+        _title.Text = title; _url.Text = url;
+        _folder.Items.Add("(no folder)"); foreach (var f in folders) _folder.Items.Add(f);
+        _folder.Text = folder.Length == 0 ? "(no folder)" : folder;
+        var ok = new Button { Text = "Save", DialogResult = DialogResult.OK, AutoSize = true };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true };
+        var row = new FlowLayoutPanel { AutoSize = true }; row.Controls.AddRange(new Control[] { ok, cancel });
+        flow.Controls.AddRange(new Control[] { new Label { Text = "Name:", AutoSize = true }, _title, new Label { Text = "Address:", AutoSize = true }, _url,
+            new Label { Text = "Folder (type a new name to create one):", AutoSize = true }, _folder, row });
+        Controls.Add(flow); AcceptButton = ok; CancelButton = cancel;
     }
 }

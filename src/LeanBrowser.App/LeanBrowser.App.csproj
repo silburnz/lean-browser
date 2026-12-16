@@ -15,7 +15,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <ApplicationIcon>lean-browser.ico</ApplicationIcon>
     <Product>Lean Browser</Product>
     <AssemblyTitle Condition="'$(Edition)' != 'Standard'">Lean Browser Total</AssemblyTitle>

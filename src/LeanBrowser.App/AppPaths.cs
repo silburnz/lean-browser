@@ -18,6 +18,9 @@ static class AppPaths
     public static string History => Path.Combine(Root, "history.txt");
     public static string Settings => Path.Combine(Root, "settings.txt");
     public static string Session => Path.Combine(Root, "session.txt");
+    public static string Visits => Path.Combine(Root, "visits.txt");
+    public static string ClosedTabs => Path.Combine(Root, "closed-tabs.txt");
+    public static string Pinned => Path.Combine(Root, "pinned.txt");
     public static string Vpn => Path.Combine(Root, "vpn.txt");
     public static string CrashLog => Path.Combine(Root, "crash.log");
     public static string ReadText(string p) { try { return File.Exists(p) ? File.ReadAllText(p) : ""; } catch { return ""; } }

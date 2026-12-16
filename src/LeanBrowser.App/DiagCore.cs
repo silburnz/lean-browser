@@ -39,13 +39,13 @@ sealed class RotatingLog
 /// last event. Pure apart from the clock passed in: unit-tested.</summary>
 sealed class DiagStatus
 {
-    public static readonly string[] Areas = { "startup", "tabs", "navigation", "adblock", "dislikes", "autorefresh",
+    public static readonly string[] Areas = { "startup", "tabs", "navigation", "compat", "adblock", "dislikes", "autorefresh",
 #if STANDARD
         "alerts",
 #else
         "jobalert",
 #endif
-        "filters", "vpn", "menus", "settings", "passwords", "ie", "crash" };
+        "filters", "vpn", "menus", "settings", "passwords", "ie", "player", "zoom", "find", "print", "bookmarks", "crash" };
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
     readonly object _lock = new();
     readonly Dictionary<string, List<DiagEvent>> _byArea = new(StringComparer.OrdinalIgnoreCase);

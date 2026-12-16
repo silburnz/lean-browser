@@ -12,6 +12,9 @@ static class AppState
     public static SiteRules Sites = SiteRules.Parse(AppPaths.ReadText(AppPaths.SiteRules));
     public static Bookmarks Bookmarks = Bookmarks.Parse(AppPaths.ReadText(AppPaths.Bookmarks));
     public static History History = History.Parse(AppPaths.ReadText(AppPaths.History));
+    public static Visits Visits = Visits.Parse(AppPaths.ReadText(AppPaths.Visits));
+    public static ClosedTabs Closed = ClosedTabs.Parse(AppPaths.ReadText(AppPaths.ClosedTabs));
+    public static event EventHandler? ZoomChanged;
     public static readonly List<MainForm> Windows = new();
     public static readonly HttpClient Http;
     public static event EventHandler? BookmarksChanged;
@@ -32,6 +35,11 @@ static class AppState
         History.Add(url, title, DateTime.Now);
         if ((DateTime.Now - _lastHistorySave).TotalSeconds > 10) { SaveHistory(); }
     }
+    /// <summary>One visit per finished page load (normal tabs only), for the new tab page's most-used tiles. Stays on this PC.</summary>
+    public static void AddVisit(string url, string title) { Visits.Visit(url, title, DateTime.Now); if ((DateTime.Now - _lastVisitSave).TotalSeconds > 10) SaveVisits(); }
+    static DateTime _lastVisitSave;
+    public static void SaveVisits() { _lastVisitSave = DateTime.Now; AppPaths.WriteText(AppPaths.Visits, Visits.Serialize()); }
+    public static void SaveClosed() => AppPaths.WriteText(AppPaths.ClosedTabs, Closed.Serialize());
     public static void SaveHistory() { _lastHistorySave = DateTime.Now; AppPaths.WriteText(AppPaths.History, History.Serialize()); }
 
     public static string SearchEngine { get => Settings.Get("search.engine", "duckduckgo"); set { Settings.Set("search.engine", value); SaveSettings(); } }
@@ -39,6 +47,11 @@ static class AppState
     public static string ReverseImageEngine { get => Settings.Get("search.reverse", "lens"); set { Settings.Set("search.reverse", value); SaveSettings(); } }
     public static bool ApptLinkNewWindow { get => Settings.GetBool("ar.apptLinkNewWindow", true); set { Settings.Set("ar.apptLinkNewWindow", value); SaveSettings(); } }
     public static bool ShowDislikes { get => Settings.GetBool("ryd.enabled", true); set { Settings.Set("ryd.enabled", value); SaveSettings(); } }
+    /// <summary>Global default page zoom (percent): every new tab starts at it. Zoom changes after that are per tab and not remembered.</summary>
+    public static int DefaultZoom { get => Scaling.Clamp(Settings.GetInt("zoom.default", 100)); set { Settings.Set("zoom.default", Scaling.Clamp(value).ToString()); SaveSettings(); ZoomChanged?.Invoke(null, EventArgs.Empty); } }
+    public static bool RestoreSession { get => Settings.GetBool("session.restore", true); set { Settings.Set("session.restore", value); SaveSettings(); } }
+    public static bool ShowNewTabPage { get => Settings.GetBool("ntp.enabled", true); set { Settings.Set("ntp.enabled", value); SaveSettings(); } }
+    public static bool BookmarksBar { get => Settings.GetBool("bm.bar", true); set { Settings.Set("bm.bar", value); SaveSettings(); } }
     public static bool PageScriptsEnabled { get => Settings.GetBool("tm.enabled", true); set { Settings.Set("tm.enabled", value); SaveSettings(); } }
 
     /// <summary>Runs an action on every tab of every window (UI thread).</summary>
@@ -66,6 +79,7 @@ static class PrivateSession
         {
             _ctx = new RequestContext(new RequestContextSettings { CachePath = "", PersistSessionCookies = false });
             CefSetup.ApplyPrivacyPreferences(_ctx);
+            _ctx.RegisterSchemeHandlerFactory(NewTabPage.Scheme, "newtab", NewTabPage.HandlerFactory); // new tab page in private tabs too
         }
         _refs++;
         return _ctx;
