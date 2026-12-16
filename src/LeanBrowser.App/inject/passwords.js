@@ -31,8 +31,13 @@
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
+  var lastSig = '', lastAt = 0;
   function report(pw) {
     if (!pw || !pw.value) return;
+    // one submit event plus the click on its button must only offer once
+    var sig = location.hostname + '|' + pw.value;
+    if (sig === lastSig && Date.now() - lastAt < 3000) return;
+    lastSig = sig; lastAt = Date.now();
     var u = userFieldFor(pw);
     var name = u ? u.value : pendingUser;
     post({ op: 'submit', username: name || '', password: pw.value, host: location.hostname });
@@ -45,6 +50,7 @@
   document.addEventListener('click', function (e) {
     var b = e.target && e.target.closest ? e.target.closest('button, input[type=submit], [role=button]') : null;
     if (!b) return;
+    if (/\b(book|allocat|release|assign|save order)/i.test((b.textContent || '') + ' ' + (b.value || ''))) return; // Totalmobile booking controls never trigger anything
     var pws = pwFields(); if (!pws.length) return;
     var label = ((b.textContent || '') + ' ' + (b.value || '')).toLowerCase();
     if (b.type === 'submit' || /log ?in|sign ?in|log ?on|submit|continue|next|enter/.test(label)) report(pws[pws.length - 1]);

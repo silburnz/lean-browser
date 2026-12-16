@@ -111,6 +111,7 @@ sealed class AutoRefreshForm : Form
 
     public AutoRefreshForm(CefTab tab)
     {
+        Load += (_, _) => Theme.Register(this);
         _tab = tab;
         Text = "Auto Refresh - " + SiteRules.KeyFor(tab.Url);
         FormBorderStyle = FormBorderStyle.FixedToolWindow; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;

@@ -29,8 +29,20 @@ static class PasswordManager
     public static bool NeverSave(string key) => AppState.Settings.Get("pw.never", "").Split(',').Contains(key);
     public static void SetNeverSave(string key) { var l = AppState.Settings.Get("pw.never", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).ToList(); if (!l.Contains(key)) l.Add(key); AppState.Settings.Set("pw.never", string.Join(",", l)); AppState.SaveSettings(); }
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
+
+    /// <summary>Seconds since the last keyboard/mouse input in this Windows session.</summary>
+    static double SessionIdleSeconds()
+    {
+        try { var li = new LASTINPUTINFO { cbSize = 8 }; if (GetLastInputInfo(ref li)) return unchecked((uint)Environment.TickCount - li.dwTime) / 1000.0; } catch { }
+        return 0;
+    }
+
     public static void Tick()
     {
+        if (Session.Unlocked && SessionIdleSeconds() < 5) Session.Touch(); // any recent input counts as activity
         if (Session.IdleExpired(DateTime.Now, AutoLockMinutes)) { Session.Lock(); Diag.Log("passwords", "auto-locked after " + AutoLockMinutes + " minute(s) idle"); }
     }
 }

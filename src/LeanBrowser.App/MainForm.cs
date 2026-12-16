@@ -33,6 +33,7 @@ sealed class MainForm : Form
     readonly ToolStripDropDownButton _ie = new("IE mode (CCTV)") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
     readonly ToolStripDropDownButton _vpn = new("VPN") { ToolTipText = "Switch whole-PC VPN profile" };
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
+    readonly ToolStripButton _playInPlayer = new("Play in player") { Visible = false, ToolTipText = "Open this YouTube live stream or premiere in mpv (downloaded on first use)" };
     readonly ToolStripDropDownButton _pw = new("Sign in") { ToolTipText = "Passwords: sign in with your Windows account to unlock saved logins" };
     readonly SaveLoginBar _saveBar = new();
     readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
@@ -52,7 +53,7 @@ sealed class MainForm : Form
             Btn("\u2190", "Back (Alt+Left)", () => Current?.GoBack()), Btn("\u2192", "Forward (Alt+Right)", () => Current?.GoForward()),
             Btn("\u21bb", "Reload (F5)", () => Current?.Reload()), Btn("+", "New tab (Ctrl+T)", () => OpenTab(HomeUrl)),
             Btn("\u2715", "Close tab (Ctrl+W)", CloseCurrentTab),
-            _address, _engine, _star, _pw, _menu,
+            _address, _engine, _star, _playInPlayer, _pw, _menu,
         });
         _tools.Items.AddRange(new ToolStripItem[] { _hiddenBtn, new ToolStripSeparator(), _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh, _alerts, _filters, new ToolStripSeparator(), _ie, _vpn });
         _statusBar.Items.AddRange(new ToolStripItem[] { _status, _blocked });
@@ -97,6 +98,9 @@ sealed class MainForm : Form
             _status.ForeColor = _blocked.ForeColor = Color.White;
         }
 
+        Load += (_, _) => { Theme.Register(this); ApplyThemeChrome(); };
+        Theme.Changed += ApplyThemeChrome;
+        FormClosed += (_, _) => Theme.Changed -= ApplyThemeChrome;
         _tabs.DrawItem += DrawTab;
         _tabs.TabPages.Add(_plusPage);
         _tabs.SelectedIndexChanged += (_, _) => { if (_immersive) ExitImmersive(); UpdateChrome(); };
@@ -105,6 +109,7 @@ sealed class MainForm : Form
         _tabs.MouseUp += OnTabMouseUp;
         Resize += (_, _) => { FitAddress(); FitTabs(); _hiddenHost.Size = ClientSize; LayoutImmersive(); };
         _uiTimer.Tick += (_, _) => UpdateLive();
+        _playInPlayer.Click += async (_, _) => await PlayInPlayerAsync();
         _uiTimer.Start();
 
         Controls.Add(_hiddenHost); Controls.Add(_tabs); Controls.Add(_saveBar); Controls.Add(_tools); Controls.Add(_nav); Controls.Add(_statusBar);
@@ -225,16 +230,16 @@ sealed class MainForm : Form
         var page = _tabs.TabPages[e.Index];
         if (page == _plusPage)
         {
-            using (var pb = new SolidBrush(_isPrivateWindow ? PrivateBack : SystemColors.Control)) e.Graphics.FillRectangle(pb, e.Bounds);
-            TextRenderer.DrawText(e.Graphics, "+", _plusFont, e.Bounds, _isPrivateWindow ? Color.White : SystemColors.ControlText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (var pb = new SolidBrush(_isPrivateWindow ? PrivateBack : Theme.Current.TabStrip)) e.Graphics.FillRectangle(pb, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, "+", _plusFont, e.Bounds, _isPrivateWindow ? Color.White : Theme.Current.TabText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
         }
         var tab = page.Tag as IBrowserTab;
         bool sel = e.Index == _tabs.SelectedIndex;
-        Color back = tab?.IsPrivate == true ? PrivateTab : tab?.IsIeMode == true ? IeTabColor : sel ? SystemColors.Window : SystemColors.Control;
-        Color fore = tab?.IsPrivate == true ? Color.White : SystemColors.ControlText;
+        Color back = tab?.IsPrivate == true ? PrivateTab : tab?.IsIeMode == true && !Theme.Current.Dark ? IeTabColor : sel ? Theme.Current.TabActive : Theme.Current.TabInactive;
+        Color fore = tab?.IsPrivate == true ? Color.White : sel ? Theme.Current.TabActiveText : Theme.Current.TabText;
         using (var b = new SolidBrush(back)) e.Graphics.FillRectangle(b, e.Bounds);
-        if (sel) using (var p = new Pen(tab?.IsPrivate == true ? Color.White : SystemColors.Highlight, 2)) e.Graphics.DrawLine(p, e.Bounds.Left + 2, e.Bounds.Bottom - 2, e.Bounds.Right - 2, e.Bounds.Bottom - 2);
+        if (sel) using (var p = new Pen(tab?.IsPrivate == true ? Color.White : Theme.Current.Border, 2)) e.Graphics.DrawLine(p, e.Bounds.Left + 2, e.Bounds.Bottom - 2, e.Bounds.Right - 2, e.Bounds.Bottom - 2);
         var textRect = new Rectangle(e.Bounds.Left, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 22), e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, page.Text.TrimEnd(), Font, textRect, fore, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.LeftAndRightPadding | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(e.Graphics, "\u00d7", Font, CloseRect(e.Bounds), fore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
@@ -344,9 +349,52 @@ sealed class MainForm : Form
         UpdateLive();
     }
 
+    void ApplyThemeChrome()
+    {
+        if (IsDisposed) return;
+        var p = Theme.Current;
+        BackColor = p.Window;
+        _tabs.BackColor = p.TabStrip;
+        if (!_isPrivateWindow)
+        {
+            _nav.BackColor = _tools.BackColor = _statusBar.BackColor = p.Panel;
+            foreach (ToolStripItem i in _nav.Items.Cast<ToolStripItem>().Concat(_tools.Items.Cast<ToolStripItem>())) if (i is not ToolStripTextBox) i.ForeColor = p.Text;
+            _status.ForeColor = _blocked.ForeColor = p.Text;
+        }
+        foreach (ToolStripItem i in _nav.Items.Cast<ToolStripItem>().Concat(_tools.Items.Cast<ToolStripItem>())) if (i is ToolStripDropDownItem dd) Theme.ApplyDropDown(dd.DropDown);
+        _address.BackColor = p.Input; _address.ForeColor = p.InputText;
+        _tabs.Invalidate(); Invalidate(true);
+    }
+
+    async Task PlayInPlayerAsync()
+    {
+        if (Current is not CefTab t || !t.LiveOffer) return;
+        var url = t.LiveUrl.Length > 0 ? t.LiveUrl : t.Url; var title = t.LiveTitle;
+        Diag.Log("menus", "Play in player clicked");
+        try
+        {
+            if (!ExternalPlayer.Installed)
+            {
+                var size = "about 60 MB";
+                if (MessageBox.Show(this, "Playing in mpv needs the portable mpv player and yt-dlp (" + size + ", one-time download).\n\nThey are downloaded from their official GitHub releases into the Lean Browser data folder and checked against the published SHA-256 before use.\n\nDownload now?", "Play in player", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                _status.Text = "Downloading the player...";
+                await ExternalPlayer.EnsureInstalled(msg => { try { BeginInvoke(new Action(() => _status.Text = msg)); } catch { } });
+            }
+            ExternalPlayer.Play(url, title);
+            _status.Text = "Opened in mpv.";
+        }
+        catch (Exception ex)
+        {
+            Diag.Log("player", "Play in player failed: " + ex.Message, DiagLevel.Error);
+            MessageBox.Show(this, "Couldn't play this in mpv.\n\n" + ex.Message + "\n\nCheck the internet connection and try again. Details are in Diagnostics.", "Play in player", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     void UpdateLive()
     {
         PasswordManager.Tick();
+        var liveNow = Current is CefTab lt && lt.LiveOffer;
+        if (_playInPlayer.Visible != liveNow) { _playInPlayer.Visible = liveNow; FitAddress(); }
         if (Current is CefTab t)
         {
             var a = t.AutoRefresh;
@@ -482,11 +530,25 @@ sealed class MainForm : Form
         var tm = new ToolStripMenuItem("Totalmobile features (Auto Refresh, Job Alert, Total Filters)") { Checked = AppState.TotalmobileFeatures };
         tm.Click += (_, _) => { AppState.TotalmobileFeatures = !AppState.TotalmobileFeatures; Diag.Log("settings", "Totalmobile features " + (AppState.TotalmobileFeatures ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
+        if (Current is CefTab alsoTab && SiteGate.HostOf(alsoTab.Url) is string alsoHost && alsoHost.Length > 0 && !SiteGate.IsTotalmobileHost(alsoHost))
+        {
+            var also = new ToolStripMenuItem("Also run Job Alert and Total Filters on " + alsoHost) { Checked = SiteGate.IsAlsoSite(alsoTab.Url) };
+            also.Click += (_, _) => { SiteGate.SetAlsoSite(alsoTab.Url, !SiteGate.IsAlsoSite(alsoTab.Url)); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+            _menu.DropDownItems.Add(also);
+        }
         var ryd = new ToolStripMenuItem("Show YouTube dislikes (Return YouTube Dislike)") { Checked = AppState.ShowDislikes };
         ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; Diag.Log("settings", "YouTube dislikes " + (AppState.ShowDislikes ? "on" : "off")); BuildMainMenu(); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
         _menu.DropDownItems.Add(ryd);
+        var themeMenu = new ToolStripMenuItem("Theme");
+        foreach (var (key, label) in new[] { ("system", "System (follow Windows light/dark)"), ("light", "Light"), ("dark", "Dark"), ("ledger", "Ledger") })
+        {
+            var ti = new ToolStripMenuItem(label) { Checked = Theme.Choice == key };
+            ti.Click += (_, _) => { Diag.Log("menus", "Theme > " + label); Theme.Choice = key; BuildMainMenu(); };
+            themeMenu.DropDownItems.Add(ti);
+        }
+        _menu.DropDownItems.Add(themeMenu);
         Add(_menu, "Diagnostics...", ShowDiagnostics);
-        Add(_menu, "Open data folder", () => System.Diagnostics.Process.Start("explorer.exe", AppPaths.Root));
+        Add(_menu, "Open data folder", () => ProcessGroup.OpenOutsideJob("explorer.exe", AppPaths.Root));
         Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.4.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
     }
 
@@ -549,7 +611,7 @@ sealed class MainForm : Form
             if (ct.YtAds >= 0) Info(ct.YtAds == 0 ? "YouTube player: no ad data left in this video's player response" : $"YouTube player: {ct.YtAds} ad entr(ies) still in the player response");
         }
         _shield.DropDownItems.Add(new ToolStripSeparator());
-        Add(_shield, "Open adblock.log", () => { try { System.Diagnostics.Process.Start("notepad.exe", AdLog.AdblockPath); } catch { } });
+        Add(_shield, "Open adblock.log", () => { try { ProcessGroup.OpenOutsideJob("notepad.exe", AdLog.AdblockPath); } catch { } });
         Add(_shield, "Update filter lists now", () => AdBlock.StartBackgroundUpdate(force: true));
         if (Current is CefTab t) Add(_shield, (AppState.Sites.IsBlockingEnabled(t.Url) ? "Turn blocking off for " : "Turn blocking on for ") + SiteRules.KeyFor(t.Url), ToggleShield);
     }
@@ -718,6 +780,7 @@ sealed class MainForm : Form
         _tabs.TabPages.Remove(tp);
         _hiddenHost.Controls.Add(t.View);
         _hidden.Add(tp);
+        if (t is CefTab hiddenCef) hiddenCef.SetHidden(true); // tell Chromium the page is hidden so it throttles timers/rendering
         Diag.Log("tabs", "hid tab (keeps running) " + DiagUrl(t.Url, t.IsPrivate) + "; hidden now " + _hidden.Count);
         UpdateHiddenButton(); FitTabs();
     }
@@ -726,6 +789,7 @@ sealed class MainForm : Form
     {
         if (!_hidden.Remove(tp) || tp.Tag is not IBrowserTab t) return;
         tp.Controls.Add(t.View);
+        if (t is CefTab shownCef) shownCef.SetHidden(false);
         _tabs.TabPages.Insert(_tabs.TabCount - 1, tp);
         _tabs.SelectedTab = tp;
         Diag.Log("tabs", "showed hidden tab " + DiagUrl(t.Url, t.IsPrivate) + "; hidden now " + _hidden.Count);
@@ -810,6 +874,7 @@ static class Prompt
     public static string? Ask(IWin32Window owner, string title, string label, string value)
     {
         using var f = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, StartPosition = FormStartPosition.CenterParent, Padding = new Padding(10) };
+        f.Load += (_, _) => Theme.Register(f);
         var box = new TextBox { Text = value, Width = 300 };
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };

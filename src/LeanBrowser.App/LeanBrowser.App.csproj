@@ -18,6 +18,7 @@
     <Version>0.4.0</Version>
     <ApplicationIcon>lean-browser.ico</ApplicationIcon>
     <Product>Lean Browser</Product>
+    <AssemblyTitle>Lean Browser</AssemblyTitle>
     <Company>StandingInRed Studios</Company>
     <Description>Lean Browser - small Windows browser on embedded Chromium (CEF)</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -29,10 +30,16 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="CefSharp.WinForms" Version="158.0.70" />
     <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" />
+    <!-- Self-hosted CEF helpers: LeanBrowser.exe runs the subprocess entry point itself, so CefSharp.BrowserSubprocess.exe isn't needed. -->
+    <Reference Include="CefSharp.BrowserSubprocess.Core">
+      <HintPath>$(NuGetPackageRoot)cefsharp.common/158.0.70/CefSharp/x86/CefSharp.BrowserSubprocess.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.Security" />
+    <Reference Include="SharpCompress"><HintPath>native\SharpCompress.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
   <ItemGroup>
@@ -42,4 +49,7 @@
     <None Include="native/*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
     <None Include="adblock/adblock-resources.json" CopyToOutputDirectory="PreserveNewest" Link="adblock-resources.json" />
   </ItemGroup>
+  <Target Name="DropCefSharpSubprocessExe" AfterTargets="Build">
+    <Delete Files="$(OutDir)CefSharp.BrowserSubprocess.exe;$(OutDir)CefSharp.BrowserSubprocess.pdb" />
+  </Target>
 </Project>

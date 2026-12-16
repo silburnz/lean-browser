@@ -11,6 +11,7 @@ sealed class PasswordsForm : Form
 
     public PasswordsForm()
     {
+        Load += (_, _) => Theme.Register(this);
         Text = "Lean Browser - Saved logins";
         try { Icon = AppIcon.Get(); } catch { }
         Width = 820; Height = 520; MinimumSize = new Size(620, 380); StartPosition = FormStartPosition.CenterParent;

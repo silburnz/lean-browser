@@ -25,7 +25,9 @@ static class Inject
     /// <summary>Wraps an isolated-world content script so its top-level let/const don't leak and "chrome" is the shim.</summary>
     static string Isolated(string code) => "(function(chrome){\n" + code + "\n}).call(window, window.__lb.chrome);\n";
 
-    public static string TotalmobileBundle(string storeJson)
+    /// <summary>Auto Refresh (generic, any page, idle until switched on for the tab) and, only when <paramref name="totalmobile"/>
+    /// is true, Job Alert and Total Filters.</summary>
+    public static string TotalmobileBundle(string storeJson, bool totalmobile = true)
     {
         var sb = new StringBuilder();
         sb.Append("(function(){ if (!/^https?:$/.test(location.protocol) || window.__lbTm) return; window.__lbTm = true;\n");
@@ -34,15 +36,21 @@ static class Inject
         foreach (var f in new[] { "ar/diagnostics.js", "ar/locate-refresh.js", "ar/book-appt.js", "ar/filter-snapshot.js" }) sb.Append(Isolated(Resource("inject/" + f)));
         sb.Append(Isolated(Resource("inject/ar/content.js")));
         sb.Append(Resource("inject/ar/page-hook.js")).Append('\n');
-        // Job Alert 1.2.0 (runs at document_idle in Chrome; its own code waits for DOMContentLoaded)
-        sb.Append(Isolated(Resource("inject/ja/detect.js")));
-        sb.Append(Isolated(Resource("inject/ja/content.js")));
-        // Total Filters 0.1.2
-        foreach (var f in new[] { "tf/parse.js", "tf/presets.js", "tf/safety.js", "tf/apply.js", "tf/recorder.js" }) sb.Append(Isolated(Resource("inject/" + f)));
-        sb.Append(Resource("inject/tf/page-hook.js")).Append('\n');
-        sb.Append("function __lbTf(){ try {\n").Append(Isolated(Resource("inject/tf/content.js"))).Append("} catch(e){} }\n");
-        sb.Append("if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', __lbTf); else __lbTf();\n");
-        var css = Resource("inject/ar/content.css") + "\n" + Resource("inject/ja/content.css") + "\n" + Resource("inject/tf/content.css");
+        var css = Resource("inject/ar/content.css");
+#if !STANDARD
+        if (totalmobile)
+        {
+            // Job Alert 1.2.0 (runs at document_idle in Chrome; its own code waits for DOMContentLoaded)
+            sb.Append(Isolated(Resource("inject/ja/detect.js")));
+            sb.Append(Isolated(Resource("inject/ja/content.js")));
+            // Total Filters 0.1.2
+            foreach (var f in new[] { "tf/parse.js", "tf/presets.js", "tf/safety.js", "tf/apply.js", "tf/recorder.js" }) sb.Append(Isolated(Resource("inject/" + f)));
+            sb.Append(Resource("inject/tf/page-hook.js")).Append('\n');
+            sb.Append("function __lbTf(){ try {\n").Append(Isolated(Resource("inject/tf/content.js"))).Append("} catch(e){} }\n");
+            sb.Append("if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', __lbTf); else __lbTf();\n");
+            css += "\n" + Resource("inject/ja/content.css") + "\n" + Resource("inject/tf/content.css");
+        }
+#endif
         sb.Append("window.__lb.addStyle(").Append(Js(css)).Append(", '__lb_tm_css');\n");
         sb.Append("})();");
         return sb.ToString();

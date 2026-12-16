@@ -136,7 +136,7 @@ static class IeSetup
         foreach (var p in new[] { @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", @"C:\Program Files\Microsoft\Edge\Application\msedge.exe" })
         {
             if (!File.Exists(p)) continue;
-            Process.Start(new ProcessStartInfo(p, "\"" + url + "\"") { UseShellExecute = false });
+            ProcessGroup.StartOutsideJob(p, "\"" + url + "\"");
             return "Opened in Edge. If the camera page needs IE mode there: Settings > Default browser > \"Allow sites to be reloaded in Internet Explorer mode\" = Allow, restart Edge, then use \"Reload in Internet Explorer mode\" on the page.";
         }
         Process.Start(new ProcessStartInfo("microsoft-edge:" + url) { UseShellExecute = true });

@@ -84,7 +84,18 @@
     else { var b = watchButton(); if (b) setWatch(b, text); }
   }
 
-  timer = setInterval(apply, 1000);
+  // No polling: re-apply only when the page changes (debounced), and only on watch/Shorts pages.
+  var moTimer = 0;
+  function schedule() { if (moTimer) return; moTimer = setTimeout(function () { moTimer = 0; if (videoId()) apply(); }, 400); }
+  var rmo = null;
+  function scope() { // observe only while on a watch or Shorts page
+    try {
+      if (videoId()) { if (!rmo) { rmo = new MutationObserver(schedule); rmo.observe(document.documentElement, { childList: true, subtree: true }); } }
+      else if (rmo) { rmo.disconnect(); rmo = null; }
+    } catch (e) { }
+  }
+  document.addEventListener('yt-navigate-finish', function () { scope(); setTimeout(apply, 300); });
+  scope();
   document.addEventListener('yt-navigate-finish', function () { setTimeout(apply, 300); });
   apply();
 

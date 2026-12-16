@@ -121,16 +121,35 @@ __LB_SCRIPTLETS__
   }
 
   var procTimer = 0;
+  var mo = null, settleTimer = 0, sleeping = false;
+  function armSettle() { if (settleTimer) clearTimeout(settleTimer); settleTimer = setTimeout(settle, 20000); }
+  function settle() {
+    settleTimer = 0;
+    if (!mo || sleeping) return;
+    try { onMutations(mo.takeRecords()); } catch (e) { }
+    mo.disconnect(); sleeping = true;
+  }
+  function wake() {
+    if (!mo) return;
+    if (sleeping) {
+      sleeping = false;
+      try { mo.observe(document.documentElement, { childList: true, subtree: true, attributes: !C.generichide, attributeFilter: ['class', 'id'] }); } catch (e) { }
+      if (!C.generichide) { scanAll(document.documentElement); if (!timer) timer = setTimeout(flush, 250); }
+      if (procs.length && !procTimer) procTimer = setTimeout(function () { procTimer = 0; runProcs(); }, 400);
+    }
+    armSettle();
+  }
   function onMutations(muts) {
+    if (settleTimer) armSettle();
     if (!C.generichide) {
       for (var i = 0; i < muts.length; i++) {
         var m = muts[i];
         if (m.type === 'attributes') collect(m.target);
         else for (var j = 0; j < m.addedNodes.length; j++) { var n = m.addedNodes[j]; if (n.nodeType === 1) scanAll(n); }
       }
-      if (!timer && (pendC.length || pendI.length)) timer = setTimeout(flush, 100);
+      if (!timer && (pendC.length || pendI.length)) timer = setTimeout(flush, 250); // debounced
     }
-    if (procs.length && !procTimer) procTimer = setTimeout(function () { procTimer = 0; runProcs(); }, 200);
+    if (procs.length && !procTimer) procTimer = setTimeout(function () { procTimer = 0; runProcs(); }, 400); // debounced
   }
   // Diagnostics for the host's Shield menu and adblock.log: which path injected, how much ran, and on YouTube whether
   // the player data still carries an ad schedule.
@@ -156,7 +175,16 @@ __LB_SCRIPTLETS__
     if (!C.generichide) { scanAll(document.documentElement); flush(); }
     if (procs.length) runProcs();
     if (!C.generichide || procs.length) {
-      try { new MutationObserver(onMutations).observe(document.documentElement, { childList: true, subtree: true, attributes: !C.generichide, attributeFilter: ['class', 'id'] }); } catch (e) { }
+      try {
+        mo = new MutationObserver(onMutations);
+        mo.observe(document.documentElement, { childList: true, subtree: true, attributes: !C.generichide, attributeFilter: ['class', 'id'] });
+        // Once the page has settled (no DOM changes for 20 s) stop observing; wake again on user input or in-page navigation,
+        // then settle again. Nothing animates; this only saves CPU on idle pages.
+        armSettle();
+        ['scroll', 'click', 'keydown', 'pointerdown'].forEach(function (ev) { window.addEventListener(ev, wake, { passive: true, capture: true }); });
+        document.addEventListener('yt-navigate-finish', wake);
+        window.addEventListener('popstate', wake);
+      } catch (e) { }
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();

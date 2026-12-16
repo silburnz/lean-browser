@@ -123,6 +123,15 @@ sealed class CefTab : IBrowserTab
     public string Title => _title.Length > 0 ? _title : _url;
     public bool CanGoBack, CanGoForward, IsLoading;
     public ChromiumWebBrowser Browser => _web;
+    /// <summary>YouTube live stream / premiere / "can't play" detected on this tab: show "Play in player".</summary>
+    public volatile bool LiveOffer;
+    public volatile string LiveUrl = "", LiveTitle = "";
+    /// <summary>Hidden tabs: tell CEF the browser is hidden (background throttling). Auto Refresh still runs from the host timer.</summary>
+    public void SetHidden(bool hidden)
+    {
+        try { _web.GetBrowserHost()?.WasHidden(hidden); Diag.Log("tabs", (hidden ? "hidden" : "shown") + " tab marked " + (hidden ? "hidden" : "visible") + " to the engine"); }
+        catch (Exception ex) { Diag.Log("tabs", "couldn't mark tab visibility: " + ex.Message, DiagLevel.Warn); }
+    }
 
     public CefTab(MainForm owner, string url, bool isPrivate)
     {
@@ -268,6 +277,21 @@ sealed class CefTab : IBrowserTab
                 var op = Str("op"); var host = Str("host"); var user = Str("username"); var pass = Str("password");
                 var fr = frame;
                 UI(() => OnPasswordMessage(op, host, user, pass, fr));
+            }
+            catch { }
+            return;
+        }
+        if ((string)kind == "live")
+        {
+            try
+            {
+                bool B(string k) => m.TryGetValue(k, out var v) && v is bool b && b;
+                string S(string k) => m.TryGetValue(k, out var v) && v != null ? v.ToString() ?? "" : "";
+                bool offer = B("watch") && (B("live") || B("premiere") || B("cantPlay"));
+                if (offer != this.LiveOffer || (offer && S("url") != this.LiveUrl))
+                    Diag.Log("player", offer ? "YouTube " + (B("cantPlay") ? "\"can't play this video\"" : B("premiere") ? "premiere" : "live stream") + " detected: Play in player available" : "left a YouTube live/premiere page");
+                this.LiveOffer = offer; this.LiveUrl = S("url"); this.LiveTitle = S("title");
+                this.UI(this.Changed);
             }
             catch { }
             return;
@@ -488,7 +512,9 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
         if (AppState.TotalmobileFeatures)
         {
             var store = Json.Serialize(new Dictionary<string, object> { ["bookApptNewWindow"] = AppState.BookApptNewWindow });
-            frame.ExecuteJavaScriptAsync(Inject.TotalmobileBundle(store));
+            // Job Alert and Total Filters only on Totalmobile hosts (or "Also run on this site"); Auto Refresh on any page, idle until switched on.
+            var tm = SiteGate.TotalmobileAllowed(url, frame.IsMain ? url : _tab.Url);
+            frame.ExecuteJavaScriptAsync(Inject.TotalmobileBundle(store, tm));
         }
         if (_tab.PasswordsAllowed) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/passwords.js"));
         var page = frame.IsMain ? url : _tab.Url;
@@ -501,6 +527,7 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
         }
         // Return YouTube Dislike counts (read-only), normal and private tabs alike; inject/ryd.js guards itself.
         if (AppState.ShowDislikes && frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/ryd.js"));
+        if (frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/live.js"));
     }
 
     internal static bool IsYouTube(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Host == "youtube.com" || u.Host.EndsWith(".youtube.com"));

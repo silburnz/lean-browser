@@ -29,13 +29,19 @@ static class VpnService
             {
                 if (c.Elevate || c.Arguments.Length == 0)
                 {
-                    var psi = new ProcessStartInfo(exe, c.Arguments) { UseShellExecute = true };
-                    if (c.Elevate) psi.Verb = "runas";
-                    using var p = Process.Start(psi);
+                    Process? p;
+                    if (c.Elevate)
+                    {
+                        var psi = new ProcessStartInfo(exe, c.Arguments) { UseShellExecute = true, Verb = "runas" };
+                        p = Process.Start(psi); // elevated launches go through Windows and aren't in our job
+                    }
+                    else p = ProcessGroup.StartOutsideJob(exe, c.Arguments); // VPN app keeps running after Lean Browser closes
+                    using (p) {
                     if (p != null && c.Arguments.Length > 0) await Task.Run(() => p.WaitForExit(60000));
                     Diag.Log("vpn", "ran " + Path.GetFileName(exe) + " " + c.Arguments + (c.Elevate ? " (admin prompt)" : "") + (p != null && c.Arguments.Length > 0 && p.HasExited ? " -> exit " + p.ExitCode : " -> started"),
                         p != null && c.Arguments.Length > 0 && p.HasExited && p.ExitCode != 0 ? DiagLevel.Warn : DiagLevel.Ok);
                     log.Add((c.Elevate ? "(admin) " : "") + Path.GetFileName(exe) + " " + c.Arguments + (p != null && c.Arguments.Length > 0 && p.HasExited ? " -> exit " + p.ExitCode : ""));
+                    }
                 }
                 else
                 {
@@ -83,6 +89,7 @@ sealed class VpnForm : Form
 
     public VpnForm()
     {
+        Load += (_, _) => Theme.Register(this);
         Text = "VPN profiles (whole PC)"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; StartPosition = FormStartPosition.CenterParent; Padding = new Padding(10); ShowInTaskbar = false;
         _providers.Columns.Add("Provider", 150); _providers.Columns.Add("Installed", 70); _providers.Columns.Add("What Lean Browser can do", 520);

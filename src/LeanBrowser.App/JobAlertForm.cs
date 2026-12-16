@@ -23,6 +23,7 @@ sealed class JobAlertForm : Form
 
     public JobAlertForm()
     {
+        Load += (_, _) => Theme.Register(this);
         Text = "Job Alert"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; StartPosition = FormStartPosition.CenterParent; Padding = new Padding(10); ShowInTaskbar = false;
         _active.Columns.Add("Job", 120); _active.Columns.Add("Target", 130); _active.Columns.Add("Address", 260); _active.Columns.Add("Status", 70);
