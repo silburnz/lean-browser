@@ -1,4 +1,4 @@
-# Lean Browser 0.3.2
+# Lean Browser 0.4.0
 
 StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
 
@@ -11,6 +11,15 @@ StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CE
 It contains no Microsoft or Google telemetry code paths: there is no crash reporter, sync, sign-in, Safe Browsing, spell-check downloads, translate or search suggestions.
 
 **Keep this repo local.** It contains Totalmobile-related code: never push it, and commit by explicit path only.
+
+## New in 0.4.0: password manager
+- **Sign in** button on the toolbar. Saved logins stay locked until you sign in with your Windows account: the Windows credential prompt for the current user, then a check of the password with Windows (LogonUser). If the account has no password, or Windows refuses the password check because of a PIN-only or Microsoft-account setup, a successful Windows prompt for the current user is accepted. Every attempt and outcome is logged, never the credentials. The menu also has **Sign out** and auto-lock after N idle minutes (off by default).
+- **Saving:** when a login form is submitted, a bar under the toolbars offers "Save the login for <site>?" with Save, Never for this site, and Not now. If the vault is locked, Save asks you to sign in first. Nothing is saved without clicking Save.
+- **Filling:** a small key button sits in the password field. Clicking it lists the saved logins for that site; picking one fills username and password. It never submits the form and never clicks any button.
+- **Saved logins...** manager (only while signed in): view, edit, add and delete. "Show password" asks for the Windows sign-in again.
+- **Storage:** %LOCALAPPDATA%\LeanBrowser\passwords.vault, encrypted with Windows DPAPI for your Windows user plus an extra random key (passwords.key). It is decrypted only after sign-in and kept in memory only while signed in.
+- **Limits:** private tabs never save or fill. The IE tab never gets the password script, so the Hikvision login is never filled or offered automatically. You can add it by hand in Saved logins if you want. On Totalmobile only the login is filled.
+- Diagnostics log sign-in attempts and outcomes, and saves and fills by site only, never usernames or passwords. The diagnostics export never includes the vault or its key.
 
 ## New in 0.3.2: app-wide diagnostics
 - **One log for everything:** %LOCALAPPDATA%\LeanBrowser\diagnostics.log. Lines are timestamped and tagged by area: startup, tabs, navigation, adblock, dislikes, autorefresh, jobalert, filters, vpn, menus, settings, ie, crash. The file is capped at 2 MB and rotates to diagnostics.log.old. adblock.log, ie.log and crash.log are unchanged, and their lines are also copied into diagnostics.log.

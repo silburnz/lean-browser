@@ -339,5 +339,35 @@ Console.WriteLine("Diagnostics status aggregation");
     Check(E("ie", DiagLevel.Error, "boom", 0).Line.Contains("[ie] ERROR boom"), "log line format: [area] LEVEL message");
 }
 
+Console.WriteLine("Password vault: host matching, save/update, JSON round-trip, lock state");
+{
+    Check(VaultCore.HostKey("https://WWW.Example.com:8443/login?x=1") == "example.com", "host key: www, port and path ignored, lower case");
+    Check(VaultCore.HostKey("http://192.168.1.64/doc/page/login.asp") == "192.168.1.64", "host key for an IP (NVR)");
+    var v = new List<VaultEntry>();
+    Check(VaultCore.Upsert(v, "https://example.com/", "neil", "pw1") == "saved" && v.Count == 1, "first save adds an entry");
+    Check(VaultCore.Upsert(v, "https://www.example.com/login", "neil", "pw2") == "updated" && v.Count == 1 && v[0].Password == "pw2", "same host+user updates the password");
+    VaultCore.Upsert(v, "example.com", "other", "pw3");
+    VaultCore.Upsert(v, "login.example.com", "neil", "pw4");
+    Check(VaultCore.Matches(v, "https://example.com/signin").Count == 2, "matches only the same host (2 logins on example.com)");
+    Check(VaultCore.Matches(v, "https://login.example.com/").Count == 1, "a subdomain is a different site");
+    Check(VaultCore.Matches(v, "https://evil-example.com/").Count == 0 && VaultCore.Matches(v, "about:blank").Count == 0, "look-alike host and non-web pages get nothing");
+    Check(VaultCore.Exists(v, "example.com", "neil", "pw2") && !VaultCore.Exists(v, "example.com", "neil", "pwX"), "unchanged login detected (no save offer)");
+    var back = VaultCore.FromJson(VaultCore.ToJson(v));
+    Check(back.Count == 3 && back[0].Username == "neil" && back[0].Password == "pw2" && back[0].Id == v[0].Id && back[2].Host == "login.example.com", "vault JSON round-trip keeps every field");
+    Check(VaultCore.FromJson("").Count == 0, "empty vault file reads as no entries");
+
+    var ses = new VaultSession();
+    Check(!ses.Unlocked, "locked at start");
+    bool threw = false; try { var _ = ses.Entries; } catch (InvalidOperationException) { threw = true; }
+    Check(threw, "entries can't be read while locked");
+    ses.Unlock(back);
+    Check(ses.Unlocked && ses.Entries.Count == 3, "unlocked after sign-in");
+    var t0 = DateTime.Now;
+    Check(!ses.IdleExpired(t0.AddHours(5), 0), "auto-lock off (0 minutes) never locks");
+    Check(!ses.IdleExpired(ses.LastActivity.AddMinutes(9), 10) && ses.IdleExpired(ses.LastActivity.AddMinutes(10), 10), "auto-lock after N idle minutes");
+    ses.Lock();
+    Check(!ses.Unlocked && back[0].Password == "", "sign-out locks and wipes passwords from memory");
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

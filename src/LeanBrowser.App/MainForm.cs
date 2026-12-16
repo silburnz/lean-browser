@@ -1,3 +1,4 @@
+using CefSharp;
 using LeanBrowser.Core;
 
 namespace LeanBrowser.App;
@@ -32,6 +33,8 @@ sealed class MainForm : Form
     readonly ToolStripDropDownButton _ie = new("IE mode (CCTV)") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
     readonly ToolStripDropDownButton _vpn = new("VPN") { ToolTipText = "Switch whole-PC VPN profile" };
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
+    readonly ToolStripDropDownButton _pw = new("Sign in") { ToolTipText = "Passwords: sign in with your Windows account to unlock saved logins" };
+    readonly SaveLoginBar _saveBar = new();
     readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
 
     public IEnumerable<CefTab> CefTabs => _tabs.TabPages.Cast<TabPage>().Concat(_hidden).Select(p => p.Tag).OfType<CefTab>();
@@ -49,7 +52,7 @@ sealed class MainForm : Form
             Btn("\u2190", "Back (Alt+Left)", () => Current?.GoBack()), Btn("\u2192", "Forward (Alt+Right)", () => Current?.GoForward()),
             Btn("\u21bb", "Reload (F5)", () => Current?.Reload()), Btn("+", "New tab (Ctrl+T)", () => OpenTab(HomeUrl)),
             Btn("\u2715", "Close tab (Ctrl+W)", CloseCurrentTab),
-            _address, _engine, _star, _menu,
+            _address, _engine, _star, _pw, _menu,
         });
         _tools.Items.AddRange(new ToolStripItem[] { _hiddenBtn, new ToolStripSeparator(), _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh, _alerts, _filters, new ToolStripSeparator(), _ie, _vpn });
         _statusBar.Items.AddRange(new ToolStripItem[] { _status, _blocked });
@@ -72,6 +75,12 @@ sealed class MainForm : Form
         _hiddenBtn.DropDownOpening += (_, _) => Diag.Log("menus", "hidden menu opened");
         _hiddenBtn.DropDownOpening += (_, _) => BuildHiddenMenu();
         MenuFit.Attach(_nav, this); MenuFit.Attach(_tools, this);
+        _pw.DropDownOpening += (_, _) => { Diag.Log("menus", "passwords menu opened"); BuildPasswordsMenu(); };
+        PasswordManager.Changed += OnPasswordsChanged;
+        FormClosed += (_, _) => PasswordManager.Changed -= OnPasswordsChanged;
+        _saveBar.SaveRequested += SaveLogin;
+        _saveBar.NeverRequested += h => { PasswordManager.SetNeverSave(h); Diag.Log("passwords", "never save logins for " + h); };
+        UpdatePasswordButton();
         try { Icon = AppIcon.Get(); } catch { }
         foreach (var k in AppState.Sites.All.Where(kv => kv.Value.IeMode && SiteRules.NeverIe(kv.Key)).Select(kv => kv.Key).ToList())
         { AppState.Sites.SetIeMode(k, false); AppState.SaveSites(); Diag.Log("settings", "removed a saved IE-mode rule for " + k + " (that site never runs in the IE tab)", DiagLevel.Warn); } // YouTube etc. never run in the IE tab
@@ -98,7 +107,7 @@ sealed class MainForm : Form
         _uiTimer.Tick += (_, _) => UpdateLive();
         _uiTimer.Start();
 
-        Controls.Add(_hiddenHost); Controls.Add(_tabs); Controls.Add(_tools); Controls.Add(_nav); Controls.Add(_statusBar);
+        Controls.Add(_hiddenHost); Controls.Add(_tabs); Controls.Add(_saveBar); Controls.Add(_tools); Controls.Add(_nav); Controls.Add(_statusBar);
         AppState.Windows.Add(this);
         FormClosing += OnClosing;
         FormClosed += (_, _) =>
@@ -337,6 +346,7 @@ sealed class MainForm : Form
 
     void UpdateLive()
     {
+        PasswordManager.Tick();
         if (Current is CefTab t)
         {
             var a = t.AutoRefresh;
@@ -382,6 +392,76 @@ sealed class MainForm : Form
         _engine.Text = SearchEngines.Get(AppState.SearchEngine).Name + (AppState.ImagesMode ? " Images" : "");
     }
 
+    // ----- passwords -----
+
+    void OnPasswordsChanged() { if (!IsDisposed) BeginInvoke(new Action(() => { UpdatePasswordButton(); foreach (var t in CefTabs) t.RefreshPasswordState(); if (!PasswordManager.Session.Unlocked) _saveBar.HideBar(); })); }
+
+    void UpdatePasswordButton()
+    {
+        var text = PasswordManager.Session.Unlocked ? "Signed in" : "Sign in";
+        if (_pw.Text != text) _pw.Text = text;
+    }
+
+    void BuildPasswordsMenu()
+    {
+        _pw.DropDownItems.Clear();
+        if (!PasswordManager.Session.Unlocked)
+        {
+            Add(_pw, "Sign in with your Windows account...", () => PasswordManager.SignIn(this, "Sign in to unlock your saved logins"));
+            _pw.DropDownItems.Add(new ToolStripMenuItem("Saved logins stay locked until you sign in.") { Enabled = false });
+        }
+        else
+        {
+            Add(_pw, "Saved logins...", () => { using var f = new PasswordsForm(); f.ShowDialog(this); });
+            Add(_pw, "Sign out (lock saved logins)", PasswordManager.SignOut);
+        }
+        var pm = _pw;
+        Add(pm, "Auto-lock settings...", () => { if (!PasswordManager.Session.Unlocked && !PasswordManager.SignIn(this, "Sign in to change password settings")) return; using var f = new PasswordsForm(); f.ShowDialog(this); });
+    }
+
+    /// <summary>Save offer from a submitted login form. Saving needs the vault unlocked, so it asks to sign in first if needed.
+    /// Nothing is ever saved without clicking Save.</summary>
+    internal void OfferSaveLogin(string host, string user, string pass, bool update)
+    {
+        if (_isPrivateWindow) return;
+        _saveBar.Offer(host, user, pass, update);
+    }
+
+    void SaveLogin(string host, string user, string pass)
+    {
+        if (!PasswordManager.Session.Unlocked && !PasswordManager.SignIn(this, "Sign in to save this login")) { Diag.Log("passwords", "save for " + host + " cancelled: not signed in", DiagLevel.Warn); return; }
+        var what = VaultCore.Upsert(PasswordManager.Session.Entries, host, user, pass);
+        PasswordManager.SaveVault();
+        Diag.Log("passwords", "login " + what + " for " + host, DiagLevel.Ok);
+        foreach (var t in CefTabs) t.RefreshPasswordState();
+    }
+
+    /// <summary>Key button in a login field: pick which saved login to fill (a menu inside the window). Never submits.</summary>
+    internal void PickLogin(CefTab tab, IFrame frame, string key)
+    {
+        if (tab.IsPrivate) return;
+        if (!PasswordManager.Session.Unlocked)
+        {
+            if (!PasswordManager.SignIn(this, "Sign in to fill a saved login")) return;
+            tab.RefreshPasswordState();
+        }
+        var matches = VaultCore.Matches(PasswordManager.Session.Entries, "https://" + key + "/");
+        var m = new ContextMenuStrip();
+        if (matches.Count == 0) m.Items.Add(new ToolStripMenuItem("No saved login for " + key) { Enabled = false });
+        foreach (var e in matches)
+        {
+            var entry = e;
+            var it = new ToolStripMenuItem(entry.Username.Length > 0 ? entry.Username : "(no username)");
+            it.Click += (_, _) => BeginInvoke(new Action(() => { if (PasswordManager.Session.Unlocked) tab.FillLogin(frame, entry); }));
+            m.Items.Add(it);
+        }
+        m.Items.Add(new ToolStripSeparator());
+        var mgr = new ToolStripMenuItem("Saved logins..."); mgr.Click += (_, _) => BeginInvoke(new Action(() => { if (PasswordManager.Session.Unlocked) { using var f = new PasswordsForm(); f.ShowDialog(this); } }));
+        m.Items.Add(mgr);
+        m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
+        MenuFit.ShowAt(m, this, Cursor.Position);
+    }
+
     static DiagnosticsForm? _diagForm;
     internal static void ShowDiagnostics()
     {
@@ -407,7 +487,7 @@ sealed class MainForm : Form
         _menu.DropDownItems.Add(ryd);
         Add(_menu, "Diagnostics...", ShowDiagnostics);
         Add(_menu, "Open data folder", () => System.Diagnostics.Process.Start("explorer.exe", AppPaths.Root));
-        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.3.2 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.4.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
     }
 
     static void Add(ToolStripDropDownItem m, string text, Action a)

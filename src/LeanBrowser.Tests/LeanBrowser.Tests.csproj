@@ -18,9 +18,11 @@
     <Compile Include="../LeanBrowser.App/HtmlInjector.cs" Link="HtmlInjector.cs" />
     <Compile Include="../LeanBrowser.App/Redact.cs" Link="Redact.cs" />
     <Compile Include="../LeanBrowser.App/DiagCore.cs" Link="DiagCore.cs" />
+    <Compile Include="../LeanBrowser.App/VaultCore.cs" Link="VaultCore.cs" />
     <EmbeddedResource Include="../LeanBrowser.App/inject/**/*.js;../LeanBrowser.App/inject/**/*.css" Link="inject/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>

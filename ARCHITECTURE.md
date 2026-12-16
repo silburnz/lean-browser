@@ -1,4 +1,4 @@
-# Lean Browser: architecture (0.3.2)
+# Lean Browser: architecture (0.4.0)
 
 StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
 
@@ -128,3 +128,11 @@ See the README section "What has not been tested". In short, nothing has run on 
 - **Redact** holds the export redaction rules and is pure and unit-tested.
 - **DiagnosticsForm** is the window. LeanBrowser.exe --diagnostics [--export] opens only this window without CEF, which is how it was checked under Wine.
 - Sources: Program (startup, UI/AppDomain/task exceptions), CefTab (LoadError, renderer termination, per-page ad-block summary, ryd fetch results posted by inject/ryd.js), MainForm (tabs, menus, settings), AutoRefresh, JobAlertService, Total Filters menu, VpnService, IeTab.
+
+## Password manager (0.4.0)
+- **VaultCore** (pure, tested): host key (lower case, no www/port), same-host matching, upsert, and a small JSON reader/writer.
+- **VaultSession**: locked/unlocked state in memory, sign-out wipe, idle timeout.
+- **VaultStore**: passwords.vault = "LBVAULT1" + DPAPI CurrentUser blob, entropy from passwords.key.
+- **WinSignIn**: CredUIPromptForWindowsCredentialsW (CREDUIWIN_ENUMERATE_CURRENT_USER), CredUnPackAuthenticationBufferW, LogonUserW, with the no-password / restriction fallback for the current user only.
+- **inject/passwords.js**: reports submits (form submit, login-like button click, Enter), draws the key button, fills on request. Messages have kind "pw" and are handled in CefTab, which never acts for private tabs.
+- **SaveLoginBar** is an inline bar. **PasswordsForm** is the manager. The toolbar **Sign in** dropdown uses MenuFit like the other menus.

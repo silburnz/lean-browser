@@ -15,7 +15,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.3.2</Version>
+    <Version>0.4.0</Version>
     <ApplicationIcon>lean-browser.ico</ApplicationIcon>
     <Product>Lean Browser</Product>
     <Company>StandingInRed Studios</Company>
@@ -32,6 +32,7 @@
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
   <ItemGroup>

@@ -50,6 +50,62 @@ sealed class CefTab : IBrowserTab
     public bool IsPrivate { get; }
     public bool IsIeMode => false;
 
+    internal bool PasswordsAllowed => PasswordManager.Enabled && !IsPrivate;
+
+    /// <summary>Messages from inject/passwords.js. Private tabs never save or fill. Diagnostics record hosts only.</summary>
+    internal void OnPasswordMessage(string op, string host, string user, string pass, IFrame frame)
+    {
+        if (!PasswordsAllowed) return;
+        var key = VaultCore.HostKey(host.Length > 0 ? host : Url);
+        switch (op)
+        {
+            case "ready":
+                SendPasswordState(frame, key);
+                break;
+            case "user-step":
+                _pwPendingUser = user;
+                break;
+            case "submit":
+                if (user.Length == 0) user = _pwPendingUser;
+                _pwPendingUser = "";
+                if (pass.Length == 0) return;
+                if (PasswordManager.NeverSave(key)) { Diag.Log("passwords", "login submitted on " + key + ": not offered (Never for this site)"); return; }
+                if (PasswordManager.Session.Unlocked && VaultCore.Exists(PasswordManager.Session.Entries, key, user, pass)) return;
+                bool update = PasswordManager.Session.Unlocked && PasswordManager.Session.Entries.Any(e => VaultCore.HostKey(e.Host) == key && e.Username == user);
+                Diag.Log("passwords", "login submitted on " + key + ": offering to " + (update ? "update" : "save") + " it");
+                Owner.OfferSaveLogin(key, user, pass, update);
+                break;
+            case "pick":
+                Owner.PickLogin(this, frame, key);
+                break;
+            case "filled":
+                Diag.Log("passwords", "filled a saved login on " + key, DiagLevel.Ok);
+                break;
+        }
+    }
+    string _pwPendingUser = "";
+
+    internal void SendPasswordState(IFrame frame, string key)
+    {
+        try
+        {
+            bool un = PasswordManager.Session.Unlocked;
+            int n = un ? VaultCore.Matches(PasswordManager.Session.Entries, "https://" + key + "/").Count : 0;
+            if (frame.IsValid) frame.ExecuteJavaScriptAsync("window.__lbPwState && window.__lbPwState(" + Json.Serialize(new Dictionary<string, object> { ["unlocked"] = un, ["count"] = n }) + ");");
+        }
+        catch { }
+    }
+
+    internal void FillLogin(IFrame frame, VaultEntry e)
+    {
+        try { if (frame.IsValid) frame.ExecuteJavaScriptAsync("window.__lbPwFill && window.__lbPwFill(" + Json.Serialize(e.Username) + "," + Json.Serialize(e.Password) + ");"); } catch { }
+    }
+
+    internal void RefreshPasswordState()
+    {
+        try { if (PasswordsAllowed && _web.IsBrowserInitialized) foreach (var f in _web.GetBrowser().GetAllFrames()) if (f.IsValid) SendPasswordState(f, VaultCore.HostKey(f.Url ?? "")); } catch { }
+    }
+
     /// <summary>Menu toggle: start or stop the dislike counts on the current page without a reload.</summary>
     public void SetDislikes(bool on)
     {
@@ -204,6 +260,18 @@ sealed class CefTab : IBrowserTab
         var m = Json.Obj(raw);
         if (m == null || !m.TryGetValue("kind", out var kind)) return;
         var frame = e.Frame;
+        if ((string)kind == "pw")
+        {
+            try
+            {
+                string Str(string k) => m.TryGetValue(k, out var v) && v != null ? v.ToString() ?? "" : "";
+                var op = Str("op"); var host = Str("host"); var user = Str("username"); var pass = Str("password");
+                var fr = frame;
+                UI(() => OnPasswordMessage(op, host, user, pass, fr));
+            }
+            catch { }
+            return;
+        }
         if ((string)kind == "ryd")
         {
             try
@@ -422,6 +490,7 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
             var store = Json.Serialize(new Dictionary<string, object> { ["bookApptNewWindow"] = AppState.BookApptNewWindow });
             frame.ExecuteJavaScriptAsync(Inject.TotalmobileBundle(store));
         }
+        if (_tab.PasswordsAllowed) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/passwords.js"));
         var page = frame.IsMain ? url : _tab.Url;
         if (AppState.Sites.IsBlockingEnabled(page))
         {
