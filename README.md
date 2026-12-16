@@ -1,4 +1,4 @@
-# Lean Browser 0.3.0
+# Lean Browser 0.3.1
 
 StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
 
@@ -12,9 +12,23 @@ It contains no Microsoft or Google telemetry code paths: there is no crash repor
 
 **Keep this repo local.** It contains Totalmobile-related code: never push it, and commit by explicit path only.
 
+## New in 0.3.1
+- **YouTube ads, document-start injection that doesn't depend on DevTools.** For HTML pages with scriptlets (YouTube included), the app now rewrites the page as it streams in. Lean Browser puts its ad-block script just before the page's first script tag and reuses that tag's CSP nonce. The scriptlets (json-prune etc.) are then in place before YouTube's inline player data runs. The DevTools new-document hook (now with Page.enable) and the OnContextCreated fallback are still there. Whichever copy runs first wins, and the others do nothing.
+- **Shield menu diagnostics:** engine, rule lines, lists loaded, resources, and for this page: requests blocked, scriptlets injected and how (html / devtools / context), hide and procedural rules, the HTML-injection and DevTools outcomes, any scriptlet error, and whether YouTube's player response still has ad data. There's also "Open adblock.log". The log is at `%LOCALAPPDATA%\LeanBrowser\adblock.log`. It records DLL load (with the Win32 error code), each list download, the engine build, and the injection events per page.
+- **Failed list fixed:** `brave-lists/brave-unbreak.txt` is legitimately a 24-byte header, and the old size check rejected it. Now only HTML error pages are rejected (26/26 lists).
+- **YouTube dislikes** (Return YouTube Dislike public API, read-only) are shown next to the dislike button on watch pages and Shorts. They work in private tabs and follow SPA navigation. Toggle: ☰ Menu > "Show YouTube dislikes" (on by default). The code is in `inject/ryd.js` (standalone, for the Android build).
+- **Tab strip:** each tab has a × close button and there's a + button after the last tab. Middle-click closes a tab. Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab work. Tabs shrink as more open, and past that the strip scrolls. Nothing flashes: a tab only repaints when its own label changes.
+- **Right-click a tab** for Reload, Duplicate, Hide tab, Switch to IE mode / Switch to normal mode (the same URL in the other engine), Close tab and Close other tabs.
+- **Hidden tabs (n)** button (left of Bookmarks): it lists hidden tabs (title, URL, IE marked) so you can restore them one at a time, or use Show all. The button is greyed when nothing is hidden. Hidden tabs keep running: the browser moves to an off-screen holder, so Auto Refresh, Job Alert and a CCTV feed carry on. Hidden state is saved with session restore.
+- **Menus stay inside the window.** Toolbar dropdowns, cascading submenus and right-click menus pick their direction (below/above, left/right) from the space left inside the window. Very long menus are capped and scroll. The page right-click menu is now a Lean Browser menu, so it follows the same rule.
+- **IE tab:** the label now follows the page title/URL (it's also polled once a second, because MSHTML doesn't always raise the title event). YouTube and other big public sites can never open in the IE tab. An old saved IE rule for them is removed at startup, and links from the IE tab to them open in a normal tab. "Open this site in IE mode" on such a page asks for the camera address instead of converting the tab.
+- **IE plugin fullscreen:** when the Hikvision plugin goes fullscreen (double-click a camera), the window goes immersive: toolbars hidden, tab headers off-screen, window covers the monitor. The plugin's fullscreen window and its video child are then stretched to fill. Esc or double-click restores. Window classes, sizes and DPI are logged to `%LOCALAPPDATA%\LeanBrowser\ie.log`.
+- **New icon:** red shield with a white L (`assets/icon/`: SVG sources, PNGs 16–256, multi-size .ico with hand-tuned 16/20/24 px). It's used for the exe, the window/taskbar/Alt+Tab and the Job Alert tray icon.
+
 ## Run (Windows 10)
-1. Put all the parts `LeanBrowser-0.3.0.7z.001`–`.005` in one folder and open `.001` with 7-Zip, which joins them. Extract anywhere, for example `C:\Apps\LeanBrowser`, and keep every file together.
-   - **Updating from 0.2.0:** extract `LeanBrowser-0.3.0-update.7z` over your 0.2.0 folder and say yes to overwriting. It holds the 4 changed or new files: `LeanBrowser.exe`, `LeanBrowser.Core.dll`, `lbadblock.dll` and `adblock-resources.json`.
+1. Put all the parts `LeanBrowser-0.3.1.7z.001`–`.005` (each 23,000,000 bytes or less) in one folder and open `.001` with 7-Zip, which joins them. Extract anywhere, for example `C:\Apps\LeanBrowser`, and keep every file together.
+   - **Updating from 0.3.0:** extract `LeanBrowser-0.3.1-update.7z` over your 0.3.0 folder and say yes to overwriting. It holds the 2 changed files: `LeanBrowser.exe` and `LeanBrowser.Core.dll`.
+   - **Updating from 0.2.0:** extract the 0.3.0 update first, then the 0.3.1 one (or use the full parts). extract `LeanBrowser-0.3.0-update.7z` over your 0.2.0 folder and say yes to overwriting. It holds the 4 changed or new files: `LeanBrowser.exe`, `LeanBrowser.Core.dll`, `lbadblock.dll` and `adblock-resources.json`.
 2. Run `LeanBrowser.exe`.
    - It needs .NET Framework 4.8, which Windows 10 already has from version 1903 onwards.
    - The Visual C++ runtime DLLs it needs are included in the folder.
@@ -168,6 +182,7 @@ VPN > Manage VPN profiles... lets you save profiles, for example "Nord UK" or "M
 None of the providers publishes user numbers, so this "top 10" is the usual consumer list rather than a measured ranking.
 
 ## What has not been tested
+- **0.3.1 on the box:** LeanBrowser.exe was run under Wine 10 (.NET 4.8 installed with winetricks). The app starts, loads lbadblock.dll, downloads all 26 lists, builds the Brave engine (185,177 rules), shows the new tab strip and icon, restores IE tabs and hidden tabs, and the tab right-click menu opens inside the window. But **Chromium itself can't run under Wine here.** CEF 158 stops the process with a breakpoint as soon as the first browser is created, right after Wine reports an unsupported token-information call. So no YouTube page could be shown inside the real app on the box. Toolbar dropdowns also don't appear under Wine, even in 0.3.0, so that's a Wine issue. What did run against live YouTube in Chrome: the C# HtmlInjector over the real watch page (placed before the first script with YouTube's nonce, and ran under YouTube's real CSP); the engine harness (12 samples, no ad placements, no ad UI, no nag); and ryd.js (522.9k on the watch page, 23.3k on a Short, matching the API).
 - **0.3.0 has not run on real Windows.** 0.2.0 ran on Neil's PC; that's how the YouTube ads were found. The new parts haven't run inside the real app on Windows: loading lbadblock.dll from LeanBrowser.exe, the DevTools document-start hook in CefSharp, and the generic-hiding messages. What was tested on the box:
   - the same 32-bit lbadblock.dll under Wine (32-bit), covering every export, cache save/load and a speed check
   - the C# P/Invoke layer against the Linux build of the same Rust code

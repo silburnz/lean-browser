@@ -13,23 +13,54 @@ sealed class IeTab : IBrowserTab
     readonly WebBrowser _web = new() { Dock = DockStyle.Fill, ScriptErrorsSuppressed = true, IsWebBrowserContextMenuEnabled = true };
     public event EventHandler? StateChanged;
 
+    /// <summary>Raised when the IE page tries to go to a site that must not run in IE mode (YouTube etc.): the form opens it in a Chromium tab.</summary>
+    public event Action<string>? WantsChromium;
+    public IeFullscreen? Fullscreen { get; private set; }
+    public event Action<bool>? FullscreenChanged;
+    string _lastTitle = "";
+
     public IeTab()
     {
         _web.DocumentTitleChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         _web.Navigated += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
+        _web.DocumentCompleted += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
+        _web.Navigating += (_, e) =>
+        {
+            var u = e.Url?.ToString() ?? "";
+            if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase) && LeanBrowser.Core.SiteRules.NeverIe(u)) { e.Cancel = true; WantsChromium?.Invoke(u); }
+        };
+        _web.HandleCreated += (_, _) =>
+        {
+            if (Fullscreen != null) return;
+            Fullscreen = new IeFullscreen(_web);
+            Fullscreen.Entered += () => FullscreenChanged?.Invoke(true);
+            Fullscreen.Exited += () => FullscreenChanged?.Invoke(false);
+        };
         _web.NewWindow += (s, e) => { /* keep CCTV popups inside IE mode: let MSHTML open its own window */ };
     }
 
     public Control View => _web;
     public string Url => _web.Url?.ToString() ?? "";
-    public string Title => string.IsNullOrEmpty(_web.DocumentTitle) ? Url : _web.DocumentTitle;
+    public string Title
+    {
+        get
+        {
+            // MSHTML doesn't always raise DocumentTitleChanged (frames, plugin pages), so read the live title each time
+            string t = "";
+            try { t = _web.Document?.Title ?? ""; } catch { }
+            if (string.IsNullOrWhiteSpace(t)) try { t = _web.DocumentTitle; } catch { }
+            return string.IsNullOrWhiteSpace(t) ? Url : t;
+        }
+    }
+    /// <summary>Polled by the form's 1 s timer: raises StateChanged when the title/URL changed without an event.</summary>
+    public void Poll() { var now = Title + "|" + Url; if (now != _lastTitle) { _lastTitle = now; StateChanged?.Invoke(this, EventArgs.Empty); } }
     public bool IsIeMode => true;
     public bool IsPrivate => false;
-    public void Navigate(string url) => _web.Navigate(url);
+    public void Navigate(string url) { if (LeanBrowser.Core.SiteRules.NeverIe(url)) { WantsChromium?.Invoke(url); return; } _web.Navigate(url); }
     public void GoBack() { if (_web.CanGoBack) _web.GoBack(); }
     public void GoForward() { if (_web.CanGoForward) _web.GoForward(); }
     public void Reload() => _web.Refresh(WebBrowserRefreshOption.Completely);
-    public void Close() => _web.Dispose();
+    public void Close() { Fullscreen?.Dispose(); _web.Dispose(); }
 }
 
 /// <summary>Per-user (HKCU) IE zone setup for the CCTV site: Trusted Sites + ActiveX allowed in that zone only.</summary>

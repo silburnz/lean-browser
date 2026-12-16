@@ -72,6 +72,9 @@ static class CefSetup
         s.CefCommandLineArgs["disable-features"] = "OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,Translate,AutofillServerCommunication," +
             "CertificateTransparencyComponentUpdater,SafeBrowsingEnhancedProtection,SpellcheckService,IntensiveWakeUpThrottling,InterestFeedContentSuggestions,PrivacySandboxSettings4";
         s.CefCommandLineArgs["autoplay-policy"] = "no-user-gesture-required";
+        // Test hook (used to run the app under Wine on the build box): extra Chromium switches, e.g. "disable-gpu;in-process-gpu".
+        foreach (var a in (Environment.GetEnvironmentVariable("LEANBROWSER_CEF_ARGS") ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+        { var kv = a.Split(new[] { '=' }, 2); s.CefCommandLineArgs[kv[0].Trim()] = kv.Length > 1 ? kv[1] : "1"; }
         if (!Cef.Initialize(s, performDependencyCheck: true, browserProcessHandler: null))
             throw new InvalidOperationException("Cef.Initialize returned false.");
         Cef.UIThreadTaskFactory.StartNew(() => ApplyPrivacyPreferences(Cef.GetGlobalRequestContext()));

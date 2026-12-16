@@ -16,9 +16,9 @@ export function startEngine(cli, lists, resources) {
 }
 
 // Must match AdBlock.BuildScript in the app (same template, same placeholder order).
-export function compose(host, c) {
+export function compose(host, c, via = 'devtools') {
   const cfg = { hide: c.hide_selectors, proc: c.procedural_actions, generichide: c.generichide };
-  return template.split('__LB_HOST__').join(JSON.stringify(host)).split('__LB_CONFIG__').join(JSON.stringify(cfg)).split('__LB_SCRIPTLETS__').join(c.injected_script);
+  return template.split('__LB_HOST__').join(JSON.stringify(host)).split('__LB_CONFIG__').join(JSON.stringify(cfg)).split('__LB_VIA__').join(JSON.stringify(via)).split('__LB_SCRIPTLETS__').join(c.injected_script);
 }
 
 const typeMap = { xhr: 'xmlhttprequest', fetch: 'xmlhttprequest', script: 'script', image: 'image', stylesheet: 'stylesheet', media: 'media', font: 'font', websocket: 'websocket', ping: 'ping', beacon: 'ping', document: 'sub_frame', other: 'other' };

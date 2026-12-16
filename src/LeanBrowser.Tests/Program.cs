@@ -1,3 +1,4 @@
+using LeanBrowser.App;
 using LeanBrowser.Core;
 if (args.Length == 2 && args[0] == "--dump-bundle")
 {
@@ -6,6 +7,19 @@ if (args.Length == 2 && args[0] == "--dump-bundle")
     return 0;
 }
 
+if (args.Length == 3 && args[0] == "--inject-html")
+{
+    // runs the app's HtmlInjector over a saved page in 4 KB chunks (as CEF's response filter would) and reports where it went
+    var inj = new LeanBrowser.App.HtmlInjector("window.__LB_MARK__=1;");
+    var src = File.ReadAllBytes(args[1]); var outp = new MemoryStream(); var buf = new byte[4096];
+    for (int i = 0; i < src.Length; i += 4096) { int n = Math.Min(4096, src.Length - i); inj.Push(src.Skip(i).Take(n).ToArray(), n); while (inj.HasOutput) { int k = inj.Pull(buf, 0, buf.Length); outp.Write(buf, 0, k); } }
+    inj.End(); while (inj.HasOutput) { int k = inj.Pull(buf, 0, buf.Length); outp.Write(buf, 0, k); }
+    File.WriteAllBytes(args[2], outp.ToArray());
+    var html = System.Text.Encoding.UTF8.GetString(outp.ToArray());
+    int mark = html.IndexOf("__LB_MARK__"), yt = html.IndexOf("ytInitialPlayerResponse");
+    Console.WriteLine(inj.Outcome + "; marker at " + mark + ", first ytInitialPlayerResponse at " + yt + "; bytes in " + src.Length + " out " + outp.Length);
+    return 0;
+}
 int pass = 0, fail = 0;
 void Check(bool ok, string what) { if (ok) { pass++; Console.WriteLine("  ok   " + what); } else { fail++; Console.WriteLine("  FAIL " + what); } }
 
@@ -202,6 +216,73 @@ Console.WriteLine("Brave adblock-rust engine through the P/Invoke layer (lbadblo
         e.Dispose(); e2?.Dispose();
         Check(e.ShouldBlock("https://ads.test/x.js", "https://example.com/", "script") == 0, "disposed engine is inert (no crash)");
     }
+}
+
+Console.WriteLine("Menus stay inside the window (MenuFitMath)");
+{
+    var win = new System.Drawing.Rectangle(100, 100, 1000, 700); // form client area on screen
+    var menu = new System.Drawing.Size(300, 400);
+    bool Inside(System.Drawing.Rectangle r) => win.Contains(r);
+    // right-aligned "Menu" button at the window's right edge -> opens leftwards
+    var rightBtn = new System.Drawing.Rectangle(1040, 110, 60, 24);
+    var d = MenuFitMath.Choose(rightBtn, menu, win, false);
+    Check(d == MenuFitMath.Dir.BelowLeft && Inside(MenuFitMath.Place(rightBtn, menu, d)), "right-edge toolbar button opens below-left, fully inside (" + d + ")");
+    var leftBtn = new System.Drawing.Rectangle(110, 110, 80, 24);
+    d = MenuFitMath.Choose(leftBtn, menu, win, false);
+    Check(d == MenuFitMath.Dir.BelowRight && Inside(MenuFitMath.Place(leftBtn, menu, d)), "left toolbar button opens below-right");
+    // submenu from an item near the right edge -> flips left
+    var item = new System.Drawing.Rectangle(800, 300, 250, 22);
+    d = MenuFitMath.Choose(item, new System.Drawing.Size(200, 150), win, true);
+    Check(d == MenuFitMath.Dir.Left && Inside(MenuFitMath.Place(item, new System.Drawing.Size(200, 150), d)), "cascading submenu flips left at the right edge");
+    d = MenuFitMath.Choose(new System.Drawing.Rectangle(200, 300, 250, 22), new System.Drawing.Size(200, 150), win, true);
+    Check(d == MenuFitMath.Dir.Right, "submenu opens right when there is room");
+    // button near the bottom -> opens upwards
+    var lowBtn = new System.Drawing.Rectangle(500, 760, 80, 24);
+    d = MenuFitMath.Choose(lowBtn, menu, win, false);
+    Check((d == MenuFitMath.Dir.AboveRight || d == MenuFitMath.Dir.AboveLeft) && Inside(MenuFitMath.Place(lowBtn, menu, d)), "button near the bottom opens upwards");
+    // context menus at every corner and the middle land inside
+    bool all = true;
+    foreach (var pt in new[] { new System.Drawing.Point(1099, 799), new System.Drawing.Point(100, 100), new System.Drawing.Point(1099, 100), new System.Drawing.Point(100, 799), new System.Drawing.Point(600, 450) })
+        all &= Inside(new System.Drawing.Rectangle(MenuFitMath.AtPoint(pt, menu, win), menu));
+    Check(all, "right-click menus at the corners/middle are clamped inside the window");
+    Check(MenuFitMath.MaxHeight(leftBtn, win, MenuFitMath.Dir.BelowRight) == 800 - 134, "very long menus are capped to the space below the button");
+}
+
+Console.WriteLine("HTML document-start injection (HtmlInjector)");
+{
+    string Run(string html, int chunk, out string outcome)
+    {
+        var inj = new LeanBrowser.App.HtmlInjector("window.__lbTest=1;");
+        var bytes = System.Text.Encoding.UTF8.GetBytes(html);
+        var outp = new MemoryStream(); var buf = new byte[7];
+        for (int i = 0; i < bytes.Length; i += chunk)
+        {
+            inj.Push(bytes.Skip(i).Take(chunk).ToArray(), Math.Min(chunk, bytes.Length - i));
+            while (inj.HasOutput) { int n = inj.Pull(buf, 0, buf.Length); outp.Write(buf, 0, n); }
+        }
+        inj.End();
+        while (inj.HasOutput) { int n = inj.Pull(buf, 0, buf.Length); outp.Write(buf, 0, n); }
+        outcome = inj.Outcome;
+        return System.Text.Encoding.UTF8.GetString(outp.ToArray());
+    }
+    var yt = "<!doctype html><html><head><!-- <script>x</script> --><meta charset=utf-8><title>café ☃</title><script nonce=\"abc123\">var ytInitialPlayerResponse={};</script></head><body></body></html>";
+    var o = Run(yt, 5, out var oc);
+    Check(o.Contains("<script nonce=\"abc123\">window.__lbTest=1;</script><script nonce=\"abc123\">var ytInitialPlayerResponse"), "inserted before the first real script with its CSP nonce (" + oc + ")");
+    Check(o.Replace("<script nonce=\"abc123\">window.__lbTest=1;</script>", "") == yt, "rest of the page byte-identical (UTF-8 intact, comment untouched)");
+    o = Run("<html><head><title>x</title></head><body>hi</body></html>", 3, out oc);
+    Check(o == "<html><head><title>x</title><script>window.__lbTest=1;</script></head><body>hi</body></html>", "no head script: inserted before </head>");
+    o = Run("just text", 4, out oc);
+    Check(o == "just text" && oc.StartsWith("no insertion"), "nothing to anchor on: passes through unchanged");
+    Check(LeanBrowser.App.HtmlInjector.ForHtml("a='</script><!-- é'").IndexOf("</script", StringComparison.OrdinalIgnoreCase) < 0 && LeanBrowser.App.HtmlInjector.ForHtml("é") == "\\u00e9", "script made HTML-safe and ASCII");
+}
+
+Console.WriteLine("IE mode is never used for YouTube and other big sites");
+{
+    var s = new SiteRules();
+    s.SetIeMode("https://www.youtube.com/watch?v=1", true);
+    Check(!s.IsIeMode("https://www.youtube.com/watch?v=1") && !s.All.ContainsKey("youtube.com"), "SetIeMode refuses youtube.com");
+    var parsed = SiteRules.Parse("youtube.com\tadblock=1\tie=1\n192.168.1.64\tadblock=1\tie=1");
+    Check(!parsed.IsIeMode("https://m.youtube.com/") && parsed.IsIeMode("http://192.168.1.64/doc/page/preview.asp"), "an old saved youtube IE rule is ignored; the NVR rule still works");
 }
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");

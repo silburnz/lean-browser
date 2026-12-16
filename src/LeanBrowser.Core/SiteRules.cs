@@ -30,10 +30,20 @@ public sealed class SiteRules
     }
 
     public bool IsBlockingEnabled(string url) => Get(url).AdblockEnabled;
-    public bool IsIeMode(string url) => Get(url).IeMode;
+    public bool IsIeMode(string url) => Get(url).IeMode && !NeverIe(url);
+
+    /// <summary>Big public sites that must never open in the IE tab (no ad blocking there, and MSHTML can't run them).
+    /// IE mode is for the Hikvision CCTV viewer only.</summary>
+    public static bool NeverIe(string urlOrHost)
+    {
+        var k = KeyFor(urlOrHost);
+        foreach (var d in NeverIeDomains) if (k == d || k.EndsWith("." + d)) return true;
+        return false;
+    }
+    static readonly string[] NeverIeDomains = { "youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "google.com", "google.co.uk", "bing.com", "duckduckgo.com", "facebook.com", "twitch.tv", "totalmobile-cloud.com" };
 
     public void SetBlocking(string urlOrHost, bool enabled) => Update(urlOrHost, r => r with { AdblockEnabled = enabled });
-    public void SetIeMode(string urlOrHost, bool ie) => Update(urlOrHost, r => r with { IeMode = ie });
+    public void SetIeMode(string urlOrHost, bool ie) { if (ie && NeverIe(urlOrHost)) return; Update(urlOrHost, r => r with { IeMode = ie }); }
 
     /// <summary>Flip ad blocking for this site (the toolbar shield). Returns the new state.</summary>
     public bool ToggleBlocking(string url) { var now = !IsBlockingEnabled(url); SetBlocking(url, now); return now; }

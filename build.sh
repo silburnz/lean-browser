@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Full build: lbadblock (Brave adblock-rust) for Linux tests + 32-bit Windows, scriptlet resources, unit tests, app,
-# then release/LeanBrowser-<ver>/ (no pdb/xml, en-GB/en-US locales only) + 7z split into <25 MB parts + update archive.
+# then release/LeanBrowser-<ver>/ (no pdb/xml, en-GB/en-US locales only) + 7z split into parts of 23,000,000 bytes (under 24,000,000) + update archive.
 # Needs: rustup with target i686-pc-windows-gnu, gcc-mingw-w64-i686, p7zip-full, node, dotnet.
 set -euo pipefail
 cd "$(dirname "$0")"
-VER=0.3.0
-PREV=0.2.0
+VER=0.3.1
+PREV=0.3.0
 export PATH="$HOME/.cargo/bin:$PATH"
 WORK=/workspace/lean-browser-work/res
 
@@ -33,7 +33,7 @@ rm -rf "$R" release/split/LeanBrowser-$VER.7z.* release/LeanBrowser-$VER-update*
 mkdir -p "$R/locales" release/split
 ( cd "$S" && find . -type f ! -name '*.pdb' ! -name '*.xml' ! -path './locales/*' -print0 | xargs -0 -I{} cp --parents {} "$OLDPWD/$R/" )
 cp "$S/locales/en-GB.pak" "$S/locales/en-US.pak" "$R/locales/"
-( cd release && 7z a -t7z -mx=9 -v23m "split/LeanBrowser-$VER.7z" "LeanBrowser-$VER" > /dev/null )
+( cd release && 7z a -t7z -mx=9 -v23000000b "split/LeanBrowser-$VER.7z" "LeanBrowser-$VER" > /dev/null )
 
 # 5. Update archive: only files that differ from the previous release folder (drop over LeanBrowser-$PREV)
 if [ -d "release/LeanBrowser-$PREV" ]; then

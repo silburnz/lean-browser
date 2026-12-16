@@ -25,7 +25,7 @@ static class JobAlertService
         Tracker.SetDone(AppState.Settings.Get("ja.done", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
         Tracker.NtfyBudget.Day = AppState.Settings.Get("ja.ntfyDay", "");
         Tracker.NtfyBudget.Count = AppState.Settings.GetInt("ja.ntfyCount", 0);
-        _tray = new NotifyIcon { Icon = System.Drawing.SystemIcons.Warning, Text = "Lean Browser - Job Alert", Visible = true };
+        _tray = new NotifyIcon { Icon = AppIcon.Small(), Text = "Lean Browser - Job Alert", Visible = true };
         _tray.BalloonTipClicked += (_, _) => AppState.Windows.FirstOrDefault()?.ShowJobAlerts();
         _tray.DoubleClick += (_, _) => AppState.Windows.FirstOrDefault()?.ShowJobAlerts();
         Timer.Tick += (_, _) => Handle(Tracker.Tick(DateTime.Now));
@@ -160,12 +160,4 @@ static class Beep
         w.Flush();
         return ms.ToArray();
     }
-}
-
-static class Json
-{
-    static readonly System.Web.Script.Serialization.JavaScriptSerializer S = new() { MaxJsonLength = int.MaxValue };
-    public static string Serialize(object o) => S.Serialize(o);
-    public static Dictionary<string, object>? Obj(string json) { try { return S.Deserialize<Dictionary<string, object>>(json); } catch { return null; } }
-    public static object? Any(string json) { try { return S.DeserializeObject(json); } catch { return null; } }
 }

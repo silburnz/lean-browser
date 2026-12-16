@@ -1,4 +1,4 @@
-# Lean Browser: architecture (0.3.0)
+# Lean Browser: architecture (0.3.1)
 
 StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
 
@@ -72,6 +72,12 @@ StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
   - tests/adblock-e2e.mjs (fixtures on real hostnames)
   - tests/youtube-verify.mjs (live YouTube, with and without the blocker)
 
+### 0.3.1 additions
+- **HtmlInjector + HtmlInjectFilter (CefTab):** an IResponseFilter for main/sub-frame text/html on hosts whose cosmetic result has scriptlets. Bytes are held only until the first script tag (outside comments) or the end of head. Our element goes there with the page's nonce, then the rest streams through untouched. Offsets are found in a Latin-1 view, so UTF-8 is never re-encoded. Totalmobile pages are never rewritten.
+- **adblock.js** reports ab-status (via, scriptlets, hide/procedural counts, scriptlet error, YouTube ad data left) to CefTab. The Shield menu and adblock.log use it.
+- **inject/ryd.js:** standalone Return YouTube Dislike client, injected in OnContextCreated on YouTube main frames. It follows yt-navigate-finish, and window.__lbRydStop() removes it.
+- **MenuFitMath / MenuFit:** pure placement math (unit-tested) plus a hook on every toolbar dropdown and submenu (DropDownOpening, before WinForms computes the location). The page context menu is rebuilt from CEF's IMenuModel as a ContextMenuStrip and shown with ShowAt, clamped to the form's client rectangle.
+
 ## 4. IE tab (Hikvision)
 - **Control:** WinForms `WebBrowser` (MSHTML), in-process and x86.
   - FEATURE_BROWSER_EMULATION=11001 is set for LeanBrowser.exe in HKCU.
@@ -83,6 +89,9 @@ StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
   - Sets zone 2 (Trusted) only: 1200, 1201, 1405, 2201, 2000 and 1400 = allow; 1001 and 1004 = prompt; 120B = 3.
 - **Fallback:** opens the site in Edge for "Reload in Internet Explorer mode".
 - **Not available in private windows:** MSHTML shares the WinINet cookie store.
+
+- 0.3.1: **IeFullscreen** is an out-of-context WinEvent hook on our own process (no injection). A plugin window covering the IE view = fullscreen. The form goes immersive and the window plus its largest child are stretched; shrink, hide or Esc = exit. Everything is logged to ie.log with DPI. **SiteRules.NeverIe** keeps YouTube and other big public sites out of the IE tab.
+- 0.3.1 tab strip: owner-drawn TabControl with a permanent last "+" page (selection cancelled, opens a tab on click) and a × hit-test. Labels are trimmed to a per-tab character budget. Hidden tabs = TabPage removed from the strip, and its browser control parented to an off-screen panel so it keeps running.
 
 ## 5. Totalmobile features
 - **Auto Refresh:** a C# timer sends CLICK_REFRESH to every frame.

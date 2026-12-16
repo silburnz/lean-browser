@@ -8,11 +8,13 @@
   if (window.__lbAb) return;
   try { Object.defineProperty(window, '__lbAb', { value: 1, enumerable: false }); } catch (e) { window.__lbAb = 1; }
   var C = __LB_CONFIG__;
+  var VIA = __LB_VIA__; // how this copy got in: html (response filter), devtools (new-document hook) or context (OnContextCreated)
+  var scriptletError = '';
 
   // 1) Scriptlets first, so they wrap JSON.parse / fetch / XHR etc. before the site's own scripts run.
   try { (function () {
 __LB_SCRIPTLETS__
-  })(); } catch (e) { }
+  })(); } catch (e) { scriptletError = String(e && e.message || e).slice(0, 200); }
 
   // 2) Cosmetic CSS through a constructable stylesheet: works before <html> exists and one bad selector can't void the rest.
   var sheet = null, seen = Object.create(null);
@@ -130,8 +132,27 @@ __LB_SCRIPTLETS__
     }
     if (procs.length && !procTimer) procTimer = setTimeout(function () { procTimer = 0; runProcs(); }, 200);
   }
+  // Diagnostics for the host's Shield menu and adblock.log: which path injected, how much ran, and on YouTube whether
+  // the player data still carries an ad schedule.
+  function post(msg) { try { if (window.CefSharp && CefSharp.PostMessage) CefSharp.PostMessage(JSON.stringify(msg)); else if (window.__lbAbHost) window.__lbAbHost(msg); } catch (e) { } }
+  function ytAds() {
+    try {
+      var mp = document.getElementById('movie_player');
+      var r = mp && mp.getPlayerResponse ? mp.getPlayerResponse() : window.ytInitialPlayerResponse;
+      if (!r) return -1;
+      return (r.adPlacements ? r.adPlacements.length : 0) + (r.playerAds ? r.playerAds.length : 0);
+    } catch (e) { return -1; }
+  }
+  function report(when) {
+    var m = { kind: 'ab-status', when: when, via: VIA, scriptlets: C.n || 0, hide: (C.hide || []).length, proc: procs.length, top: window === window.top, url: location.href.slice(0, 200), error: scriptletError };
+    if (/(^|\.)youtube\.com$/.test(location.hostname)) m.ytAds = ytAds();
+    post(m);
+  }
+
   function start() {
     attach();
+    report('ready');
+    if (window === window.top && /(^|\.)youtube\.com$/.test(location.hostname)) document.addEventListener('yt-navigate-finish', function () { setTimeout(function () { report('yt-navigate'); }, 1500); });
     if (!C.generichide) { scanAll(document.documentElement); flush(); }
     if (procs.length) runProcs();
     if (!C.generichide || procs.length) {

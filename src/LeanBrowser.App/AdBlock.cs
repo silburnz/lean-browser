@@ -43,7 +43,12 @@ static class AdBlock
     static volatile RustEngine? _rust;
     static volatile FilterEngine? _fallback;
     static string _rustVersion = "";
-    static readonly Dictionary<string, (string Script, string Exceptions)> _hostCache = new();
+    static readonly Dictionary<string, (string Script, string Exceptions, int Scriptlets, bool HasScriptlets)> _hostCache = new();
+    public static int ListsLoaded { get; private set; }
+    public static int ListsTotal => Lists.Length;
+    public static int ResourceCount { get; private set; }
+    public static long RuleLines { get; private set; }
+    public static string LastListReport { get; private set; } = "";
     public static string Status { get; private set; } = "Filter lists not loaded yet";
     public static string EngineName { get; private set; } = "none";
     public static event EventHandler? Updated;
@@ -66,15 +71,16 @@ static class AdBlock
                 try
                 {
                     var text = await AppState.Http.GetStringAsync(url).ConfigureAwait(false);
-                    if (text.Length > 100 && !text.TrimStart().StartsWith("<")) { AppPaths.WriteText(path, text); fetched++; }
-                    else failed++;
+                    // Some lists are legitimately tiny (brave-lists/brave-unbreak.txt is a 24-byte header), so only reject HTML error pages.
+                    if (!text.TrimStart().StartsWith("<")) { AppPaths.WriteText(path, text); fetched++; AdLog.Write($"list {name}: downloaded {text.Length:N0} chars"); }
+                    else { failed++; AdLog.Write($"list {name}: FAILED, got an HTML page instead of a filter list ({url})"); }
                 }
-                catch { failed++; }
+                catch (Exception ex) { failed++; AdLog.Write($"list {name}: FAILED {ex.GetType().Name}: {ex.Message} ({url})"); }
             }
             if (fetched > 0 || (_rust == null && _fallback == null)) Build(failed > 0 ? $"{failed} list(s) failed to download" : "up to date");
             else Status = Status.Replace("(cached)", "(up to date)");
         }
-        catch (Exception ex) { Status = "Filter update failed: " + ex.Message; AppState.LogCrash(ex); }
+        catch (Exception ex) { Status = "Filter update failed: " + ex.Message; AdLog.Write("update failed: " + ex); AppState.LogCrash(ex); }
     }
 
     static string ListPath(string name) => Path.Combine(AppPaths.Lists, name + ".txt");
@@ -86,14 +92,26 @@ static class AdBlock
         try { BuildRust(present, note); return; }
         catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
+            AdLog.Write("lbadblock.dll could not be used: " + ex.GetType().Name + ": " + ex.Message + " | LoadLibrary: " + ProbeDll());
             AppState.LogCrash(ex);
         }
         BuildFallback(present, note);
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr LoadLibraryW(string path);
+
+    /// <summary>Loads the DLL by full path to get the real Win32 error code (126 = a dependency is missing, 193 = wrong bitness).</summary>
+    static string ProbeDll()
+    {
+        var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lbadblock.dll");
+        if (!File.Exists(path)) return "file not found: " + path;
+        var h = LoadLibraryW(path);
+        return h != IntPtr.Zero ? "loads fine by path" : "Win32 error " + System.Runtime.InteropServices.Marshal.GetLastWin32Error() + " for " + path;
+    }
+
     static void BuildRust(List<(string Name, string Url)> present, string note)
     {
-        if (_rustVersion.Length == 0) _rustVersion = RustEngine.Version(); // throws if the DLL can't load
+        if (_rustVersion.Length == 0) { _rustVersion = RustEngine.Version(); AdLog.Write("loaded " + _rustVersion + " from " + AppDomain.CurrentDomain.BaseDirectory); } // throws if the DLL can't load
         var sw = System.Diagnostics.Stopwatch.StartNew();
         // Cache key: DLL version + list file times. A stale or foreign cache simply fails to deserialize and is rebuilt.
         var stamp = _rustVersion + "|" + string.Join("|", present.Select(l => l.Name + "=" + File.GetLastWriteTimeUtc(ListPath(l.Name)).Ticks));
@@ -112,11 +130,17 @@ static class AdBlock
             try { File.WriteAllBytes(cachePath, e.Serialize()); AppPaths.WriteText(stampPath, stamp); } catch { }
         }
         int res = File.Exists(ResourcesPath) ? e.UseResources(File.ReadAllText(ResourcesPath)) : 0;
+        if (res <= 0) AdLog.Write("scriptlet resources NOT loaded (" + (File.Exists(ResourcesPath) ? "parse error" : "missing file") + "): " + ResourcesPath);
+        ResourceCount = Math.Max(0, res); ListsLoaded = present.Count;
+        RuleLines = present.Sum(l => { try { return (long)File.ReadLines(ListPath(l.Name)).Count(x => x.Length > 0 && x[0] != '!' && x[0] != '['); } catch { return 0L; } });
         var old = _rust; _rust = e; _fallback = null;
         lock (_hostCache) _hostCache.Clear();
         old?.Dispose();
         EngineName = "Brave adblock-rust";
-        Status = $"Brave engine (adblock-rust): {present.Count}/{Lists.Length} lists, {(res > 0 ? res + " scriptlet/redirect resources" : "NO scriptlet resources")}, {how} in {sw.ElapsedMilliseconds} ms ({note})";
+        Status = $"Brave engine (adblock-rust): {present.Count}/{Lists.Length} lists, {RuleLines:N0} rules, {(res > 0 ? res + " scriptlet/redirect resources" : "NO scriptlet resources")}, {how} in {sw.ElapsedMilliseconds} ms ({note})";
+        var missing = Lists.Where(l => !File.Exists(ListPath(l.Name))).Select(l => l.Name).ToList();
+        LastListReport = missing.Count == 0 ? "all lists present" : "missing: " + string.Join(", ", missing);
+        AdLog.Write(Status + " | " + LastListReport);
         Updated?.Invoke(null, EventArgs.Empty);
     }
 
@@ -125,6 +149,7 @@ static class AdBlock
         var e = new FilterEngine();
         foreach (var (name, _) in present) e.Load(AppPaths.ReadText(ListPath(name)));
         _fallback = e; EngineName = "fallback (built-in)";
+        ListsLoaded = present.Count; ResourceCount = 0; RuleLines = e.NetworkRuleCount + e.CosmeticRuleCount;
         Status = $"FALLBACK engine (lbadblock.dll didn't load): {present.Count} lists, {e.NetworkRuleCount:N0} network + {e.CosmeticRuleCount:N0} cosmetic rules, no scriptlets ({note})";
         Updated?.Invoke(null, EventArgs.Empty);
     }
@@ -155,39 +180,30 @@ static class AdBlock
         return default;
     }
 
-    /// <summary>The document-start script for a page on this URL's host (scriptlets + cosmetic CSS + procedural filters), or null.</summary>
-    public static string? PageScript(string url)
+    /// <summary>The page script for this URL's host (scriptlets + cosmetic CSS + procedural filters) with the VIA placeholder
+    /// still in it, or null. Use AdblockScript.WithVia before running it.</summary>
+    public static string? PageScript(string url) => PageInfo(url)?.Script;
+
+    public sealed class HostInfo { public string Script = ""; public int Scriptlets; public string Exceptions = "[]"; }
+
+    public static HostInfo? PageInfo(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https")) return null;
         var host = u.Host;
         var rust = _rust;
         if (rust != null)
         {
-            lock (_hostCache) if (_hostCache.TryGetValue(host, out var c)) return c.Script;
+            lock (_hostCache) if (_hostCache.TryGetValue(host, out var c)) return new HostInfo { Script = c.Script, Scriptlets = c.Scriptlets, Exceptions = c.Exceptions };
             var j = Json.Obj(rust.CosmeticJson(url));
-            if (j == null) return null;
-            var script = BuildScript(host, j);
-            var exc = Json.Serialize(j.TryGetValue("exceptions", out var x) ? x : Array.Empty<string>());
-            lock (_hostCache) { if (_hostCache.Count > 300) _hostCache.Clear(); _hostCache[host] = (script, exc); }
-            return script;
+            if (j == null) { AdLog.Write("cosmetic JSON for " + host + " could not be parsed"); return null; }
+            var script = AdblockScript.Compose(Inject.Resource("inject/adblock.js"), host, j, out int n);
+            var exc = Json.Serialize(j.TryGetValue("exceptions", out var x) && x != null ? x : Array.Empty<string>());
+            lock (_hostCache) { if (_hostCache.Count > 300) _hostCache.Clear(); _hostCache[host] = (script, exc, n, n > 0); }
+            return new HostInfo { Script = script, Scriptlets = n, Exceptions = exc };
         }
         var fb = _fallback;
-        if (fb != null) { var css = fb.CosmeticCss(url, includeGeneric: true); return css.Length > 0 ? Inject.CosmeticScript(css) : null; }
+        if (fb != null) { var css = fb.CosmeticCss(url, includeGeneric: true); return css.Length > 0 ? new HostInfo { Script = Inject.CosmeticScript(css) } : null; }
         return null;
-    }
-
-    /// <summary>Same composition as tests/youtube-verify.mjs compose(): host guard, config JSON, then the engine's injected_script.</summary>
-    public static string BuildScript(string host, Dictionary<string, object> cosmetic)
-    {
-        object hide = cosmetic.TryGetValue("hide_selectors", out var h) ? h : Array.Empty<string>();
-        object proc = cosmetic.TryGetValue("procedural_actions", out var p) ? p : Array.Empty<string>();
-        bool generichide = cosmetic.TryGetValue("generichide", out var g) && g is bool b && b;
-        var scriptlets = cosmetic.TryGetValue("injected_script", out var s) ? s as string ?? "" : "";
-        var cfg = Json.Serialize(new Dictionary<string, object> { ["hide"] = hide, ["proc"] = proc, ["generichide"] = generichide });
-        return Inject.Resource("inject/adblock.js")
-            .Replace("__LB_HOST__", Json.Serialize(host))
-            .Replace("__LB_CONFIG__", cfg)
-            .Replace("__LB_SCRIPTLETS__", scriptlets);
     }
 
     /// <summary>Generic class/id hiding rules for classes and ids the page reported. Returns a JSON array of selectors.</summary>
@@ -195,7 +211,7 @@ static class AdBlock
     {
         var rust = _rust; if (rust == null) return "[]";
         string exc = "[]";
-        if (Uri.TryCreate(frameUrl, UriKind.Absolute, out var u)) { PageScript(frameUrl); lock (_hostCache) if (_hostCache.TryGetValue(u.Host, out var c)) exc = c.Exceptions; }
+        var info = PageInfo(frameUrl); if (info != null) exc = info.Exceptions;
         return rust.HiddenJson(Json.Serialize(classes), Json.Serialize(ids), exc);
     }
 

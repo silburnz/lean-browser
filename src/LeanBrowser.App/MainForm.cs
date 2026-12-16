@@ -8,7 +8,14 @@ sealed class MainForm : Form
     static readonly Color PrivateBack = Color.FromArgb(58, 36, 84), PrivateTab = Color.FromArgb(92, 58, 130), IeTabColor = Color.FromArgb(214, 226, 240);
 
     readonly bool _isPrivateWindow;
-    readonly TabControl _tabs = new() { Dock = DockStyle.Fill, DrawMode = TabDrawMode.OwnerDrawFixed, Padding = new Point(14, 4) };
+    readonly TabControl _tabs = new() { Dock = DockStyle.Fill, DrawMode = TabDrawMode.OwnerDrawFixed, Padding = new Point(14, 4), ShowToolTips = true };
+    readonly TabPage _plusPage = new("   ") { ToolTipText = "New tab (Ctrl+T)" };
+    readonly ToolStripDropDownButton _hiddenBtn = new("Hidden tabs (0)") { Enabled = false, ToolTipText = "Hidden tabs keep running; pick one to show it again" };
+    readonly List<TabPage> _hidden = new();
+    readonly Panel _hiddenHost = new() { Location = new Point(-30000, -30000), Size = new Size(1280, 800), TabStop = false };
+    readonly Font _plusFont = new("Segoe UI", 11f, FontStyle.Bold);
+    int _tabChars = 30;
+    bool _immersive; FormBorderStyle _preBorder; FormWindowState _preState; Rectangle _preBounds;
     readonly ToolStrip _nav = new() { GripStyle = ToolStripGripStyle.Hidden, Stretch = true };
     readonly ToolStrip _tools = new() { GripStyle = ToolStripGripStyle.Hidden, Stretch = true };
     readonly StatusStrip _statusBar = new();
@@ -27,7 +34,8 @@ sealed class MainForm : Form
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
     readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
 
-    public IEnumerable<CefTab> CefTabs => _tabs.TabPages.Cast<TabPage>().Select(p => p.Tag).OfType<CefTab>();
+    public IEnumerable<CefTab> CefTabs => _tabs.TabPages.Cast<TabPage>().Concat(_hidden).Select(p => p.Tag).OfType<CefTab>();
+    int RealCount => _tabs.TabCount - 1; // the last page is always the "+" button
     IBrowserTab? Current => _tabs.SelectedTab?.Tag as IBrowserTab;
 
     public MainForm(bool isPrivate)
@@ -43,7 +51,7 @@ sealed class MainForm : Form
             Btn("\u2715", "Close tab (Ctrl+W)", CloseCurrentTab),
             _address, _engine, _star, _menu,
         });
-        _tools.Items.AddRange(new ToolStripItem[] { _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh, _alerts, _filters, new ToolStripSeparator(), _ie, _vpn });
+        _tools.Items.AddRange(new ToolStripItem[] { _hiddenBtn, new ToolStripSeparator(), _bookmarksMenu, new ToolStripSeparator(), _shield, _autoRefresh, _alerts, _filters, new ToolStripSeparator(), _ie, _vpn });
         _statusBar.Items.AddRange(new ToolStripItem[] { _status, _blocked });
         _address.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
         _address.AutoCompleteSource = AutoCompleteSource.CustomSource;
@@ -57,6 +65,11 @@ sealed class MainForm : Form
         _filters.DropDownOpening += async (_, _) => await BuildFiltersMenu();
         _ie.DropDownOpening += (_, _) => BuildIeMenu();
         _vpn.DropDownOpening += (_, _) => BuildVpnMenu();
+        _hiddenBtn.DropDownOpening += (_, _) => BuildHiddenMenu();
+        MenuFit.Attach(_nav, this); MenuFit.Attach(_tools, this);
+        try { Icon = AppIcon.Get(); } catch { }
+        foreach (var k in AppState.Sites.All.Where(kv => kv.Value.IeMode && SiteRules.NeverIe(kv.Key)).Select(kv => kv.Key).ToList())
+        { AppState.Sites.SetIeMode(k, false); AppState.SaveSites(); } // YouTube etc. never run in the IE tab
         _star.Click += (_, _) => ToggleBookmark();
         BuildEngineMenu(); BuildMainMenu(); BuildBookmarksMenu();
         AppState.BookmarksChanged += OnBookmarksChanged;
@@ -71,13 +84,16 @@ sealed class MainForm : Form
         }
 
         _tabs.DrawItem += DrawTab;
-        _tabs.SelectedIndexChanged += (_, _) => UpdateChrome();
-        _tabs.MouseUp += (_, e) => { if (e.Button == MouseButtons.Middle) CloseTabAt(e.Location); };
-        Resize += (_, _) => FitAddress();
+        _tabs.TabPages.Add(_plusPage);
+        _tabs.SelectedIndexChanged += (_, _) => { if (_immersive) ExitImmersive(); UpdateChrome(); };
+        _tabs.Selecting += (_, e) => { if (e.TabPage == _plusPage) e.Cancel = true; };
+        _tabs.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && TabAt(e.Location) == _tabs.TabCount - 1) BeginInvoke(new Action(() => OpenTab(HomeUrl))); };
+        _tabs.MouseUp += OnTabMouseUp;
+        Resize += (_, _) => { FitAddress(); FitTabs(); _hiddenHost.Size = ClientSize; LayoutImmersive(); };
         _uiTimer.Tick += (_, _) => UpdateLive();
         _uiTimer.Start();
 
-        Controls.Add(_tabs); Controls.Add(_tools); Controls.Add(_nav); Controls.Add(_statusBar);
+        Controls.Add(_hiddenHost); Controls.Add(_tabs); Controls.Add(_tools); Controls.Add(_nav); Controls.Add(_statusBar);
         AppState.Windows.Add(this);
         FormClosing += OnClosing;
         FormClosed += (_, _) =>
@@ -133,12 +149,18 @@ sealed class MainForm : Form
 
     // ----- tabs -----
 
-    public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null)
+    public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null, int at = -1)
     {
         bool priv = isPrivate ?? _isPrivateWindow;
-        bool ie = !priv && (forceIe ?? AppState.Sites.IsIeMode(url));
+        bool ie = !priv && (forceIe ?? AppState.Sites.IsIeMode(url)) && !SiteRules.NeverIe(url);
         IBrowserTab tab;
-        if (ie) { tab = new IeTab(); tab.Navigate(url); }
+        if (ie)
+        {
+            var it = new IeTab();
+            it.WantsChromium += u => BeginInvoke(new Action(() => OpenTab(u, isPrivate: false, forceIe: false)));
+            it.FullscreenChanged += on => BeginInvoke(new Action(() => { if (on && Current == it) EnterImmersive(it); else if (!on) ExitImmersive(); }));
+            tab = it; tab.Navigate(url);
+        }
         else
         {
             var c = new CefTab(this, url, priv);
@@ -147,24 +169,58 @@ sealed class MainForm : Form
         }
         var page = new TabPage(priv ? "Private" : "New tab") { Tag = tab };
         page.Controls.Add(tab.View);
-        tab.StateChanged += (_, _) => { page.Text = TabLabel(tab); _tabs.Invalidate(); if (tab == Current) UpdateChrome(); };
-        _tabs.TabPages.Add(page);
+        tab.StateChanged += (_, _) => { if (IsDisposed) return; SetLabel(page); if (tab == Current) UpdateChrome(); };
+        if (!_tabs.IsHandleCreated) { var _ = _tabs.Handle; } // TabPages.Insert is silently ignored before the handle exists
+        int idx = at >= 0 && at < _tabs.TabCount ? at : _tabs.TabCount - 1;
+        _tabs.TabPages.Insert(idx, page);
         _tabs.SelectedTab = page;
+        FitTabs();
         UpdateChrome();
     }
 
-    static string TabLabel(IBrowserTab t) => Short((t.IsPrivate ? "\U0001F576 " : t.IsIeMode ? "[IE] " : "") + t.Title) + "   ";
+    static string TabLabel(IBrowserTab t) => (t.IsPrivate ? "\U0001F576 " : t.IsIeMode ? "[IE] " : "") + t.Title;
+
+    /// <summary>Tabs shrink to share the strip (down to a few characters each); past that the strip's own arrows scroll.</summary>
+    void FitTabs()
+    {
+        int n = Math.Max(1, RealCount);
+        int per = Math.Max(60, (_tabs.ClientSize.Width - 50) / n);
+        _tabChars = Math.Max(4, Math.Min(30, (per - 48) / 7));
+        foreach (TabPage p in _tabs.TabPages) SetLabel(p);
+    }
+
+    void SetLabel(TabPage page)
+    {
+        if (page.Tag is not IBrowserTab t) return;
+        var full = TabLabel(t);
+        var text = Short2(full, _tabChars) + "      "; // trailing room for the close button
+        if (page.Text != text) page.Text = text;
+        var tip = full + "\n" + t.Url;
+        if (page.ToolTipText != tip) page.ToolTipText = tip;
+    }
+
+    int TabAt(Point p) { for (int i = 0; i < _tabs.TabCount; i++) if (_tabs.GetTabRect(i).Contains(p)) return i; return -1; }
+    static Rectangle CloseRect(Rectangle tab) => new(tab.Right - 20, tab.Top + (tab.Height - 16) / 2, 16, 16);
 
     void DrawTab(object? sender, DrawItemEventArgs e)
     {
+        if (e.Index < 0 || e.Index >= _tabs.TabCount) return;
         var page = _tabs.TabPages[e.Index];
+        if (page == _plusPage)
+        {
+            using (var pb = new SolidBrush(_isPrivateWindow ? PrivateBack : SystemColors.Control)) e.Graphics.FillRectangle(pb, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, "+", _plusFont, e.Bounds, _isPrivateWindow ? Color.White : SystemColors.ControlText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
         var tab = page.Tag as IBrowserTab;
         bool sel = e.Index == _tabs.SelectedIndex;
         Color back = tab?.IsPrivate == true ? PrivateTab : tab?.IsIeMode == true ? IeTabColor : sel ? SystemColors.Window : SystemColors.Control;
         Color fore = tab?.IsPrivate == true ? Color.White : SystemColors.ControlText;
         using (var b = new SolidBrush(back)) e.Graphics.FillRectangle(b, e.Bounds);
         if (sel) using (var p = new Pen(tab?.IsPrivate == true ? Color.White : SystemColors.Highlight, 2)) e.Graphics.DrawLine(p, e.Bounds.Left + 2, e.Bounds.Bottom - 2, e.Bounds.Right - 2, e.Bounds.Bottom - 2);
-        TextRenderer.DrawText(e.Graphics, page.Text, Font, e.Bounds, fore, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.LeftAndRightPadding);
+        var textRect = new Rectangle(e.Bounds.Left, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 22), e.Bounds.Height);
+        TextRenderer.DrawText(e.Graphics, page.Text.TrimEnd(), Font, textRect, fore, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.LeftAndRightPadding | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "\u00d7", Font, CloseRect(e.Bounds), fore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     public bool IsForegroundTab(CefTab t) => ActiveForm == this && WindowState != FormWindowState.Minimized && Current == t;
@@ -173,17 +229,24 @@ sealed class MainForm : Form
 
     void CloseTab(TabPage tp)
     {
+        if (tp == _plusPage) return;
         var t = tp.Tag as IBrowserTab;
+        if (_hidden.Remove(tp)) { t?.Close(); tp.Dispose(); UpdateHiddenButton(); return; }
+        SelectNeighbour(tp);
         _tabs.TabPages.Remove(tp);
         t?.Close();
         tp.Dispose();
-        if (_tabs.TabCount == 0) Close();
+        if (RealCount == 0) { if (_hidden.Count > 0) ShowHidden(_hidden[0]); else { Close(); return; } }
+        FitTabs();
     }
 
-    void CloseTabAt(Point p)
+    /// <summary>Before removing the selected tab, select the one to its left (or right) so the "+" page never gets selected.</summary>
+    void SelectNeighbour(TabPage tp)
     {
-        for (int i = 0; i < _tabs.TabCount; i++)
-            if (_tabs.GetTabRect(i).Contains(p)) { CloseTab(_tabs.TabPages[i]); break; }
+        if (_tabs.SelectedTab != tp) return;
+        int i = _tabs.TabPages.IndexOf(tp);
+        TabPage? next = i > 0 ? _tabs.TabPages[i - 1] : (i + 1 < RealCount ? _tabs.TabPages[i + 1] : null);
+        if (next != null) _tabs.SelectedTab = next;
     }
 
     void OnClosing(object? s, FormClosingEventArgs e)
@@ -191,22 +254,27 @@ sealed class MainForm : Form
         // Session restore covers normal tabs of the last normal window only; private tabs are never saved.
         if (!_isPrivateWindow && AppState.Windows.Count(w => !w._isPrivateWindow) == 1)
         {
-            var lines = _tabs.TabPages.Cast<TabPage>().Select(p => p.Tag as IBrowserTab).Where(t => t != null && !t.IsPrivate && t.Url.StartsWith("http"))
-                .Select(t => (t!.IsIeMode ? "ie\t" : "web\t") + t.Url);
+            var lines = _tabs.TabPages.Cast<TabPage>().Select(p => (p, hid: false)).Concat(_hidden.Select(p => (p, hid: true)))
+                .Select(x => (t: x.p.Tag as IBrowserTab, x.hid)).Where(x => x.t != null && !x.t.IsPrivate && x.t.Url.StartsWith("http"))
+                .Select(x => (x.t!.IsIeMode ? "ie\t" : "web\t") + x.t.Url + (x.hid ? "\thidden" : ""));
             AppPaths.WriteText(AppPaths.Session, string.Join("\n", lines));
         }
-        foreach (var tp in _tabs.TabPages.Cast<TabPage>().ToList()) { (tp.Tag as IBrowserTab)?.Close(); }
+        foreach (var tp in _tabs.TabPages.Cast<TabPage>().Concat(_hidden).ToList()) { (tp.Tag as IBrowserTab)?.Close(); }
     }
 
     public void RestoreSessionOrHome()
     {
+        var toHide = new List<TabPage>();
         if (!_isPrivateWindow)
             foreach (var line in AppPaths.ReadText(AppPaths.Session).Split('\n'))
             {
                 var p = line.TrimEnd('\r').Split('\t');
-                if (p.Length == 2 && p[1].StartsWith("http")) OpenTab(p[1], forceIe: p[0] == "ie");
+                if (p.Length < 2 || !p[1].StartsWith("http")) continue;
+                OpenTab(p[1], forceIe: p[0] == "ie");
+                if (p.Length > 2 && p[2] == "hidden" && _tabs.SelectedTab != null) toHide.Add(_tabs.SelectedTab);
             }
-        if (_tabs.TabCount == 0) OpenTab(HomeUrl);
+        foreach (var tp in toHide) HideTab(tp);
+        if (RealCount == 0) OpenTab(HomeUrl);
     }
 
     // ----- navigation -----
@@ -234,7 +302,9 @@ sealed class MainForm : Form
             case Keys.Alt | Keys.Left: Current?.GoBack(); return true;
             case Keys.Alt | Keys.Right: Current?.GoForward(); return true;
             case Keys.Control | Keys.D: ToggleBookmark(); return true;
-            case Keys.Control | Keys.Tab: if (_tabs.TabCount > 1) _tabs.SelectedIndex = (_tabs.SelectedIndex + 1) % _tabs.TabCount; return true;
+            case Keys.Control | Keys.Tab: if (RealCount > 1) _tabs.SelectedIndex = (_tabs.SelectedIndex + 1) % RealCount; return true;
+            case Keys.Control | Keys.Shift | Keys.Tab: if (RealCount > 1) _tabs.SelectedIndex = (_tabs.SelectedIndex + RealCount - 1) % RealCount; return true;
+            case Keys.Escape when _immersive: (Current as IeTab)?.Fullscreen?.RequestExit(); ExitImmersive(); return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
@@ -265,7 +335,8 @@ sealed class MainForm : Form
             _blocked.Text = AppState.Sites.IsBlockingEnabled(t.Url) ? $"Blocked on this page: {t.BlockedCount}" : "Shield off for this site";
             _status.Text = a.Running ? "Auto refresh: " + a.Status : (t.IsPrivate ? "Private tab: no history, cookies or storage are kept after the last private tab closes." : AdBlock.Status);
         }
-        else if (Current is IeTab) { _autoRefresh.Text = "Auto refresh"; _blocked.Text = ""; _status.Text = "IE mode (MSHTML) for the CCTV viewer. No ad blocking or other features run here."; }
+        foreach (TabPage tp in _tabs.TabPages) if (tp.Tag is IeTab ie) ie.Poll(); // MSHTML title changes don't always raise events
+        if (Current is IeTab) { _autoRefresh.Text = "Auto refresh"; _blocked.Text = ""; _status.Text = "IE mode (MSHTML) for the CCTV viewer. No ad blocking or other features run here."; }
     }
 
     void FitAddress()
@@ -314,8 +385,11 @@ sealed class MainForm : Form
         var tm = new ToolStripMenuItem("Totalmobile features (Auto Refresh, Job Alert, Total Filters)") { Checked = AppState.TotalmobileFeatures };
         tm.Click += (_, _) => { AppState.TotalmobileFeatures = !AppState.TotalmobileFeatures; BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
+        var ryd = new ToolStripMenuItem("Show YouTube dislikes (Return YouTube Dislike)") { Checked = AppState.ShowDislikes };
+        ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; BuildMainMenu(); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
+        _menu.DropDownItems.Add(ryd);
         Add(_menu, "Open data folder", () => System.Diagnostics.Process.Start("explorer.exe", AppPaths.Root));
-        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.3.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.3.1 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
     }
 
     static void Add(ToolStripDropDownItem m, string text, Action a) { var i = new ToolStripMenuItem(text); i.Click += (_, _) => a(); m.DropDownItems.Add(i); }
@@ -356,7 +430,22 @@ sealed class MainForm : Form
     void BuildShieldMenu()
     {
         _shield.DropDownItems.Clear();
-        _shield.DropDownItems.Add(new ToolStripMenuItem(AdBlock.Status) { Enabled = false });
+        void Info(string text) => _shield.DropDownItems.Add(new ToolStripMenuItem(text) { Enabled = false });
+        Info(AdBlock.Status);
+        Info($"Engine: {AdBlock.EngineName}, {AdBlock.RuleLines:N0} rule lines, lists {AdBlock.ListsLoaded}/{AdBlock.ListsTotal}, {AdBlock.ResourceCount} scriptlet/redirect resources");
+        if (AdBlock.LastListReport.Length > 0) Info("Lists: " + Short2(AdBlock.LastListReport, 110));
+        if (Current is CefTab ct)
+        {
+            _shield.DropDownItems.Add(new ToolStripSeparator());
+            Info($"This page: {ct.BlockedCount} request(s) blocked");
+            Info(ct.AbVia.Length == 0 ? "This page: page script not confirmed running (yet)" : $"This page: {ct.AbScriptlets} scriptlet(s) injected via {ct.AbVia}, {ct.AbHide} hide rule(s), {ct.AbProc} procedural rule(s), {ct.AbFrames} frame report(s)");
+            if (ct.AbHtml.Length > 0) Info("HTML injection: " + Short2(ct.AbHtml, 100));
+            if (ct.AbDevTools.Length > 0) Info("DevTools hook: " + Short2(ct.AbDevTools, 100));
+            if (ct.AbError.Length > 0) Info("Scriptlet error: " + Short2(ct.AbError, 100));
+            if (ct.YtAds >= 0) Info(ct.YtAds == 0 ? "YouTube player: no ad data left in this video's player response" : $"YouTube player: {ct.YtAds} ad entr(ies) still in the player response");
+        }
+        _shield.DropDownItems.Add(new ToolStripSeparator());
+        Add(_shield, "Open adblock.log", () => { try { System.Diagnostics.Process.Start("notepad.exe", AdLog.AdblockPath); } catch { } });
         Add(_shield, "Update filter lists now", () => AdBlock.StartBackgroundUpdate(force: true));
         if (Current is CefTab t) Add(_shield, (AppState.Sites.IsBlockingEnabled(t.Url) ? "Turn blocking off for " : "Turn blocking on for ") + SiteRules.KeyFor(t.Url), ToggleShield);
     }
@@ -428,12 +517,21 @@ sealed class MainForm : Form
         {
             Add(_ie, "Open this site in IE mode (and remember it)", () =>
             {
-                if (!url.StartsWith("http")) { MessageBox.Show(this, "Type the camera's address first (for example http://192.168.1.64).", "IE mode"); return; }
+                bool replace = true;
+                if (!url.StartsWith("http") || SiteRules.NeverIe(url))
+                {
+                    // never convert YouTube/search pages; ask for the camera address and open it in its own IE tab instead
+                    var a = Prompt.Ask(this, "IE mode", "IE mode is only for the CCTV viewer. Camera/NVR address:", "http://");
+                    if (string.IsNullOrWhiteSpace(a) || a == "http://") return;
+                    if (!a.Contains("://")) a = "http://" + a;
+                    if (SiteRules.NeverIe(a)) { MessageBox.Show(this, "That site can't run in IE mode.", "IE mode"); return; }
+                    url = a; replace = false;
+                }
                 AppState.Sites.SetIeMode(url, true); AppState.SaveSites();
                 var ask = MessageBox.Show(this, "Also add " + SiteRules.KeyFor(url) + " to Trusted Sites and allow ActiveX in that zone (your Windows account only)? The Hikvision plugin needs this.",
                     "IE mode", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (ask == DialogResult.Yes) MessageBox.Show(this, IeSetup.SetupSite(url), "IE mode");
-                ReplaceCurrent(url, ie: true);
+                if (replace) ReplaceCurrent(url, ie: true); else OpenTab(url, forceIe: true);
             });
         }
         else
@@ -450,11 +548,131 @@ sealed class MainForm : Form
         }
     }
 
-    void ReplaceCurrent(string url, bool ie)
+    void ReplaceCurrent(string url, bool ie) { if (_tabs.SelectedTab is TabPage tp && tp.Tag is IBrowserTab) ReplaceTab(tp, url, ie); else OpenTab(url, forceIe: ie); }
+
+    /// <summary>Reloads a tab's page in the other engine, in the same strip position.</summary>
+    void ReplaceTab(TabPage old, string url, bool ie)
     {
-        var old = _tabs.SelectedTab;
-        OpenTab(url, forceIe: ie);
-        if (old != null) { _tabs.TabPages.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose(); }
+        int idx = _tabs.TabPages.IndexOf(old);
+        OpenTab(url, forceIe: ie, at: idx);
+        _tabs.TabPages.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose();
+        FitTabs();
+    }
+
+    void SwitchEngine(TabPage tp, bool toIe)
+    {
+        if (tp.Tag is not IBrowserTab t) return;
+        var url = t.Url;
+        if (!url.StartsWith("http")) { MessageBox.Show(this, "This tab has no web address to reload.", "Lean Browser"); return; }
+        if (toIe && SiteRules.NeverIe(url)) { MessageBox.Show(this, SiteRules.KeyFor(url) + " can't run in IE mode (it would get no ad blocking). IE mode is for the CCTV viewer.", "IE mode"); return; }
+        ReplaceTab(tp, url, toIe);
+    }
+
+    // ----- tab strip: close buttons, right-click menu, hidden tabs -----
+
+    void OnTabMouseUp(object? s, MouseEventArgs e)
+    {
+        int i = TabAt(e.Location);
+        if (i < 0 || _tabs.TabPages[i] == _plusPage) return;
+        var page = _tabs.TabPages[i];
+        if (e.Button == MouseButtons.Middle) CloseTab(page);
+        else if (e.Button == MouseButtons.Left && CloseRect(_tabs.GetTabRect(i)).Contains(e.Location)) CloseTab(page);
+        else if (e.Button == MouseButtons.Right) ShowTabMenu(page, _tabs.PointToScreen(e.Location));
+    }
+
+    void ShowTabMenu(TabPage tp, Point screen)
+    {
+        if (tp.Tag is not IBrowserTab t) return;
+        var m = new ContextMenuStrip();
+        void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => BeginInvoke(a); m.Items.Add(i); }
+        A("Reload", () => t.Reload());
+        A("Duplicate", () => OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _tabs.TabPages.IndexOf(tp) + 1), t.Url.StartsWith("http"));
+        A("Hide tab (keeps running)", () => HideTab(tp));
+        if (t.IsIeMode) A("Switch to normal mode", () => SwitchEngine(tp, false));
+        else if (t.IsPrivate || _isPrivateWindow) A("Switch to IE mode (not in private tabs)", () => { }, false);
+        else if (SiteRules.NeverIe(t.Url)) A("Switch to IE mode (not for this site)", () => { }, false);
+        else A("Switch to IE mode", () => SwitchEngine(tp, true));
+        m.Items.Add(new ToolStripSeparator());
+        A("Close tab", () => CloseTab(tp));
+        A("Close other tabs", () => { foreach (var p in _tabs.TabPages.Cast<TabPage>().Where(p => p != tp && p != _plusPage).ToList()) CloseTab(p); }, RealCount > 1);
+        m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
+        MenuFit.ShowAt(m, this, screen);
+    }
+
+    /// <summary>Hidden tabs leave the strip but keep running: the browser control moves to an off-screen host panel,
+    /// so Auto Refresh, Job Alert and a CCTV feed carry on.</summary>
+    void HideTab(TabPage tp)
+    {
+        if (tp == _plusPage || tp.Tag is not IBrowserTab t || _hidden.Contains(tp)) return;
+        if (RealCount <= 1) OpenTab(HomeUrl); // always keep one visible tab
+        SelectNeighbour(tp);
+        _tabs.TabPages.Remove(tp);
+        _hiddenHost.Controls.Add(t.View);
+        _hidden.Add(tp);
+        UpdateHiddenButton(); FitTabs();
+    }
+
+    void ShowHidden(TabPage tp)
+    {
+        if (!_hidden.Remove(tp) || tp.Tag is not IBrowserTab t) return;
+        tp.Controls.Add(t.View);
+        _tabs.TabPages.Insert(_tabs.TabCount - 1, tp);
+        _tabs.SelectedTab = tp;
+        SetLabel(tp); UpdateHiddenButton(); FitTabs();
+    }
+
+    void UpdateHiddenButton()
+    {
+        var text = "Hidden tabs (" + _hidden.Count + ")";
+        if (_hiddenBtn.Text != text) _hiddenBtn.Text = text;
+        _hiddenBtn.Enabled = _hidden.Count > 0;
+    }
+
+    void BuildHiddenMenu()
+    {
+        _hiddenBtn.DropDownItems.Clear();
+        foreach (var tp in _hidden.ToList())
+        {
+            if (tp.Tag is not IBrowserTab t) continue;
+            var page = tp;
+            var item = new ToolStripMenuItem((t.IsIeMode ? "[IE] " : t.IsPrivate ? "[Private] " : "") + Short2(t.Title, 50) + "   —   " + Short2(t.Url, 60)) { ToolTipText = t.Url };
+            item.Click += (_, _) => BeginInvoke(new Action(() => ShowHidden(page)));
+            _hiddenBtn.DropDownItems.Add(item);
+        }
+        if (_hidden.Count > 0) { _hiddenBtn.DropDownItems.Add(new ToolStripSeparator()); Add(_hiddenBtn, "Show all", () => { foreach (var tp in _hidden.ToList()) ShowHidden(tp); }); }
+    }
+
+    // ----- IE plugin fullscreen: the window goes immersive (no toolbars, tab headers off-screen, covers the monitor) -----
+
+    void EnterImmersive(IeTab it)
+    {
+        if (_immersive) return;
+        _immersive = true;
+        _preBorder = FormBorderStyle; _preState = WindowState; _preBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        _nav.Visible = _tools.Visible = _statusBar.Visible = false;
+        var scr = Screen.FromControl(this).Bounds;
+        FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Normal; Bounds = scr;
+        _tabs.Dock = DockStyle.None;
+        LayoutImmersive();
+        BeginInvoke(new Action(() => it.Fullscreen?.Fit("immersive")));
+    }
+
+    void LayoutImmersive()
+    {
+        if (!_immersive) return;
+        var cs = ClientSize;
+        _tabs.Bounds = new Rectangle(0, 0, cs.Width, cs.Height);
+        var dr = _tabs.DisplayRectangle;
+        _tabs.Bounds = new Rectangle(-dr.Left, -dr.Top, cs.Width + dr.Left + (cs.Width - dr.Right), cs.Height + dr.Top + (cs.Height - dr.Bottom));
+    }
+
+    void ExitImmersive()
+    {
+        if (!_immersive) return;
+        _immersive = false;
+        _tabs.Dock = DockStyle.Fill;
+        _nav.Visible = _tools.Visible = _statusBar.Visible = true;
+        FormBorderStyle = _preBorder; Bounds = _preBounds; WindowState = _preState;
     }
 
     void BuildVpnMenu()

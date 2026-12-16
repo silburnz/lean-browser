@@ -13,6 +13,12 @@
     <Compile Include="../LeanBrowser.App/Inject.cs" Link="Inject.cs" />
     <!-- P/Invoke layer for lbadblock.dll; on Linux the test copies the native build of the same crate next to the test exe. -->
     <Compile Include="../LeanBrowser.App/AdblockRust.cs" Link="AdblockRust.cs" />
+    <!-- Pure (no WinForms/CefSharp) pieces of the app, tested directly. -->
+    <Compile Include="../LeanBrowser.App/MenuFitMath.cs" Link="MenuFitMath.cs" />
+    <Compile Include="../LeanBrowser.App/HtmlInjector.cs" Link="HtmlInjector.cs" />
     <EmbeddedResource Include="../LeanBrowser.App/inject/**/*.js;../LeanBrowser.App/inject/**/*.css" Link="inject/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Reference Include="System.Drawing" />
   </ItemGroup>
 </Project>

@@ -36,6 +36,10 @@ sealed class CefTab : IBrowserTab
     readonly ConcurrentDictionary<string, string> _abScripts = new(StringComparer.OrdinalIgnoreCase);
     DevToolsClient? _devTools;
     internal readonly ConcurrentDictionary<ulong, string> Redirects = new();
+    // Per-page ad-block diagnostics for the Shield menu (reset on each top-level navigation).
+    public volatile string AbVia = "", AbHtml = "", AbDevTools = "", AbError = "";
+    public int AbScriptlets, AbHide, AbProc, AbFrames, YtAds = -2;
+    bool _pageEnabled;
     public readonly AutoRefreshController AutoRefresh;
     public string LastBookApptDiag = "";
     public string LastFiltersChanged = "";
@@ -44,6 +48,19 @@ sealed class CefTab : IBrowserTab
 
     public bool IsPrivate { get; }
     public bool IsIeMode => false;
+
+    /// <summary>Menu toggle: start or stop the dislike counts on the current page without a reload.</summary>
+    public void SetDislikes(bool on)
+    {
+        try
+        {
+            if (!_web.IsBrowserInitialized) return;
+            var f = _web.GetMainFrame();
+            if (on) { if (TabRenderHandler.IsYouTube(Url)) f.ExecuteJavaScriptAsync(Inject.Resource("inject/ryd.js")); }
+            else f.ExecuteJavaScriptAsync("window.__lbRydStop && window.__lbRydStop()");
+        }
+        catch { }
+    }
     public Control View => _web;
     public string Url => _url;
     public string Title => _title.Length > 0 ? _title : _url;
@@ -99,10 +116,10 @@ sealed class CefTab : IBrowserTab
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https")) return;
         if (_abScripts.ContainsKey(u.Host)) return;
         var js = AdBlock.PageScript(url);
-        if (js == null) return;
+        if (js == null) { AbDevTools = "engine not ready when " + u.Host + " started loading"; AdLog.Write("devtools: no script for " + u.Host + " (engine not ready yet)"); return; }
         if (_abScripts.Count >= 40) _ = ResetAdScriptsAsync();
         if (!_abScripts.TryAdd(u.Host, "")) return;
-        _ = RegisterAsync(browser, u.Host, js);
+        _ = RegisterAsync(browser, u.Host, AdblockScript.WithVia(js, "devtools"));
     }
 
     async Task RegisterAsync(IBrowser browser, string host, string js)
@@ -110,10 +127,18 @@ sealed class CefTab : IBrowserTab
         try
         {
             _devTools ??= browser.GetDevToolsClient();
+            if (!_pageEnabled) { await _devTools.Page.EnableAsync().ConfigureAwait(false); _pageEnabled = true; } // some Chromium builds only run new-document scripts with Page enabled
             var r = await _devTools.Page.AddScriptToEvaluateOnNewDocumentAsync(js).ConfigureAwait(false);
             _abScripts[host] = r.Identifier;
+            AbDevTools = "registered for " + host;
+            AdLog.Write("devtools: registered document-start script for " + host + " (id " + r.Identifier + ", " + js.Length / 1024 + " KB)");
         }
-        catch { _abScripts.TryRemove(host, out _); /* OnContextCreated still injects, just later */ }
+        catch (Exception ex)
+        {
+            _abScripts.TryRemove(host, out _);
+            AbDevTools = "failed: " + ex.Message;
+            AdLog.Write("devtools: FAILED for " + host + ": " + ex.GetType().Name + ": " + ex.Message + " (the HTML and context paths still inject)");
+        }
     }
 
     /// <summary>Removes every registered ad-block script (Shield turned off, engine rebuilt, or too many hosts).</summary>
@@ -162,6 +187,26 @@ sealed class CefTab : IBrowserTab
         var m = Json.Obj(raw);
         if (m == null || !m.TryGetValue("kind", out var kind)) return;
         var frame = e.Frame;
+        if ((string)kind == "ab-status")
+        {
+            try
+            {
+                string Str(string k) => m.TryGetValue(k, out var v) ? Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "" : "";
+                int Int(string k) => m.TryGetValue(k, out var v) && v != null ? Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture) : 0;
+                bool top = m.TryGetValue("top", out var tv) && tv is bool tb && tb;
+                Interlocked.Increment(ref AbFrames);
+                if (top)
+                {
+                    AbVia = Str("via"); AbScriptlets = Int("scriptlets"); AbHide = Int("hide"); AbProc = Int("proc"); AbError = Str("error");
+                    if (m.ContainsKey("ytAds")) YtAds = Int("ytAds");
+                    UI(Changed);
+                }
+                AdLog.Write($"page: {Str("when")} via={Str("via")} scriptlets={Int("scriptlets")} hide={Int("hide")} proc={Int("proc")}" +
+                    (m.ContainsKey("ytAds") ? " ytAds=" + Int("ytAds") : "") + (Str("error").Length > 0 ? " ERROR=" + Str("error") : "") + (top ? " top " : " frame ") + Str("url"));
+            }
+            catch { }
+            return;
+        }
         if ((string)kind == "ab-hidden")
         {
             // generic class/id hiding (Brave's approach): answer straight from this thread, no UI work involved
@@ -240,7 +285,11 @@ sealed class TabRequestHandler : RequestHandler
 
     protected override bool OnBeforeBrowse(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, bool userGesture, bool isRedirect)
     {
-        if (frame.IsMain) Interlocked.Exchange(ref _tab.BlockedCount, 0);
+        if (frame.IsMain && !isRedirect)
+        {
+            Interlocked.Exchange(ref _tab.BlockedCount, 0);
+            _tab.AbVia = ""; _tab.AbHtml = ""; _tab.AbError = ""; _tab.AbScriptlets = 0; _tab.AbHide = 0; _tab.AbProc = 0; _tab.AbFrames = 0; _tab.YtAds = -2;
+        }
         var page = frame.IsMain ? request.Url : _tab.Url;
         if (AppState.Sites.IsBlockingEnabled(page)) _tab.EnsureAdScript(browser, request.Url);
         else if (frame.IsMain) _ = _tab.ResetAdScriptsAsync();
@@ -270,6 +319,30 @@ sealed class TabResourceHandler : ResourceRequestHandler
         }
         if (v.RewrittenUrl != null && v.RewrittenUrl != url) request.Url = v.RewrittenUrl; // $removeparam
         return CefReturnValue.Continue;
+    }
+
+    /// <summary>Document-start injection that doesn't depend on DevTools: for HTML documents on hosts with scriptlets, our
+    /// script element goes in before the page's first script, carrying the page's CSP nonce.</summary>
+    protected override IResponseFilter? GetResourceResponseFilter(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, IResponse response)
+    {
+        try
+        {
+            if (request.ResourceType != ResourceType.MainFrame && request.ResourceType != ResourceType.SubFrame) return null;
+            if (response.StatusCode != 200 || !(response.MimeType ?? "").StartsWith("text/html", StringComparison.OrdinalIgnoreCase)) return null;
+            var url = request.Url;
+            if (url.IndexOf("totalmobile", StringComparison.OrdinalIgnoreCase) >= 0) return null; // Totalmobile pages are never rewritten
+            var page = request.ResourceType == ResourceType.MainFrame ? url : _tab.Url;
+            if (!AppState.Sites.IsBlockingEnabled(page)) return null;
+            var info = AdBlock.PageInfo(url);
+            if (info == null || info.Scriptlets == 0) return null; // only pages with scriptlets need the early slot
+            var host = new Uri(url).Host; bool main = request.ResourceType == ResourceType.MainFrame;
+            return new HtmlInjectFilter(AdblockScript.ForHtml(AdblockScript.WithVia(info.Script, "html")), outcome =>
+            {
+                if (main) _tab.AbHtml = outcome;
+                AdLog.Write("html: " + host + (main ? " (top)" : " (frame)") + ": " + outcome);
+            });
+        }
+        catch (Exception ex) { AdLog.Write("html: filter setup failed: " + ex.Message); return null; }
     }
 
     protected override IResourceHandler? GetResourceHandler(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request)
@@ -322,9 +395,13 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
             // Normally already running from the document-start registration (it guards itself with window.__lbAb).
             // This covers frames the early hook doesn't reach, e.g. cross-site iframes in their own process.
             var js = AdBlock.PageScript(url);
-            if (js != null) frame.ExecuteJavaScriptAsync(js);
+            if (js != null) frame.ExecuteJavaScriptAsync(AdblockScript.WithVia(js, "context"));
         }
+        // Return YouTube Dislike counts (read-only), normal and private tabs alike; inject/ryd.js guards itself.
+        if (AppState.ShowDislikes && frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/ryd.js"));
     }
+
+    internal static bool IsYouTube(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Host == "youtube.com" || u.Host.EndsWith(".youtube.com"));
 
     public void OnContextReleased(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame) { }
     public void OnFocusedNodeChanged(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IDomNode node) { }
@@ -355,6 +432,56 @@ sealed class TabMenuHandler : ContextMenuHandler
         }
     }
 
+    sealed class Entry
+    {
+        public readonly int Id; public readonly string Label; public readonly bool Enabled, Checked, Separator; public readonly List<Entry>? Sub;
+        public Entry(int id, string label, bool enabled, bool chk, bool sep, List<Entry>? sub) { Id = id; Label = label; Enabled = enabled; Checked = chk; Separator = sep; Sub = sub; }
+    }
+
+    static List<Entry> Copy(IMenuModel m)
+    {
+        var list = new List<Entry>();
+        for (int i = 0; i < m.Count; i++)
+        {
+            var t = m.GetTypeAt(i);
+            if (t == MenuItemType.Separator) { if (list.Count > 0 && !list[list.Count - 1].Separator) list.Add(new Entry(0, "", false, false, true, null)); continue; }
+            var label = (m.GetLabelAt(i) ?? "").Replace("&&", "").Replace("&", "").Replace("", "&&");
+            var sub = t == MenuItemType.SubMenu && m.GetSubMenuAt(i) is IMenuModel sm ? Copy(sm) : null;
+            list.Add(new Entry((int)m.GetCommandIdAt(i), label, m.IsEnabledAt(i), m.IsCheckedAt(i), false, sub));
+        }
+        while (list.Count > 0 && list[list.Count - 1].Separator) list.RemoveAt(list.Count - 1);
+        return list;
+    }
+
+    /// <summary>Chromium's own context menu is a native popup clamped only to the screen; ours is a WinForms menu that
+    /// MenuFit keeps inside the browser window (submenus included). Commands still run through CEF via the callback.</summary>
+    protected override bool RunContextMenu(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IContextMenuParams parameters, IMenuModel model, IRunContextMenuCallback callback)
+    {
+        List<Entry> items;
+        try { items = Copy(model); } catch { return false; }
+        if (items.Count == 0) { callback.Cancel(); return true; }
+        _tab.UI(() =>
+        {
+            bool done = false;
+            var menu = new ContextMenuStrip();
+            void Fill(ToolStripItemCollection into, List<Entry> src)
+            {
+                foreach (var e in src)
+                {
+                    if (e.Separator) { into.Add(new ToolStripSeparator()); continue; }
+                    var mi = new ToolStripMenuItem(e.Label) { Enabled = e.Enabled, Checked = e.Checked };
+                    if (e.Sub != null) Fill(mi.DropDownItems, e.Sub);
+                    else { int id = e.Id; mi.Click += (_, _) => { if (done) return; done = true; callback.Continue((CefMenuCommand)id, CefEventFlags.None); }; }
+                    into.Add(mi);
+                }
+            }
+            Fill(menu.Items, items);
+            menu.Closed += (_, _) => _tab.Owner.BeginInvoke(new Action(() => { if (!done) { done = true; callback.Cancel(); } menu.Dispose(); }));
+            MenuFit.ShowAt(menu, _tab.Owner, Cursor.Position);
+        });
+        return true;
+    }
+
     protected override bool OnContextMenuCommand(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IContextMenuParams parameters, CefMenuCommand commandId, CefEventFlags eventFlags)
     {
         int id = (int)commandId;
@@ -370,4 +497,47 @@ sealed class TabMenuHandler : ContextMenuHandler
         if (id == CmdPrivateLink) { var l = parameters.LinkUrl; _tab.UI(() => _tab.Owner.OpenTab(l, isPrivate: true)); return true; }
         return false;
     }
+}
+
+/// <summary>CefSharp response filter around HtmlInjector (streams the page, holding bytes only until the first script tag).</summary>
+sealed class HtmlInjectFilter : IResponseFilter
+{
+    readonly HtmlInjector _inj;
+    readonly Action<string> _done;
+    bool _reported;
+    byte[] _buf = new byte[64 * 1024];
+    public HtmlInjectFilter(string htmlSafeJs, Action<string> done) { _inj = new HtmlInjector(htmlSafeJs); _done = done; }
+
+    public bool InitFilter() => true;
+
+    public FilterStatus Filter(Stream? dataIn, out long dataInRead, Stream dataOut, out long dataOutWritten)
+    {
+        dataInRead = 0; dataOutWritten = 0;
+        try
+        {
+            if (dataIn != null && dataIn.Length > 0)
+            {
+                int len = (int)dataIn.Length;
+                if (_buf.Length < len) _buf = new byte[len];
+                int read = 0; while (read < len) { int n = dataIn.Read(_buf, read, len - read); if (n <= 0) break; read += n; }
+                _inj.Push(_buf, read);
+                dataInRead = read;
+            }
+            else _inj.End();
+            if (!_reported && _inj.Outcome != "pending") { _reported = true; _done(_inj.Outcome); }
+            int space = (int)dataOut.Length;
+            if (space > 0 && _inj.HasOutput)
+            {
+                var tmp = new byte[space];
+                int n = _inj.Pull(tmp, 0, space);
+                dataOut.Write(tmp, 0, n);
+                dataOutWritten = n;
+            }
+            if (_inj.HasOutput) return FilterStatus.NeedMoreData;
+            return dataIn == null ? FilterStatus.Done : FilterStatus.NeedMoreData;
+        }
+        catch { return FilterStatus.Error; }
+    }
+
+    public void Dispose() { }
 }
