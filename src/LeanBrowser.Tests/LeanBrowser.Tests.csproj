@@ -16,6 +16,8 @@
     <!-- Pure (no WinForms/CefSharp) pieces of the app, tested directly. -->
     <Compile Include="../LeanBrowser.App/MenuFitMath.cs" Link="MenuFitMath.cs" />
     <Compile Include="../LeanBrowser.App/HtmlInjector.cs" Link="HtmlInjector.cs" />
+    <Compile Include="../LeanBrowser.App/Redact.cs" Link="Redact.cs" />
+    <Compile Include="../LeanBrowser.App/DiagCore.cs" Link="DiagCore.cs" />
     <EmbeddedResource Include="../LeanBrowser.App/inject/**/*.js;../LeanBrowser.App/inject/**/*.css" Link="inject/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">

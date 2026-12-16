@@ -1,4 +1,4 @@
-# Lean Browser: architecture (0.3.1)
+# Lean Browser: architecture (0.3.2)
 
 StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
 
@@ -121,3 +121,10 @@ StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
 
 ## 9. Risks / untested
 See the README section "What has not been tested". In short, nothing has run on real Windows, the live Totalmobile site or a real Hikvision NVR.
+
+## Diagnostics (0.3.2)
+- **Diag** writes diagnostics.log through **RotatingLog** (2 MB cap, one .old). It keeps **DiagStatus**: a ring of the last 1000 events plus per-area history, where the level is the worst Warn/Error in the last 30 minutes.
+- **AdLog** mirrors adblock.log and ie.log into Diag, and AppState.LogCrash mirrors crash.log.
+- **Redact** holds the export redaction rules and is pure and unit-tested.
+- **DiagnosticsForm** is the window. LeanBrowser.exe --diagnostics [--export] opens only this window without CEF, which is how it was checked under Wine.
+- Sources: Program (startup, UI/AppDomain/task exceptions), CefTab (LoadError, renderer termination, per-page ad-block summary, ryd fetch results posted by inject/ryd.js), MainForm (tabs, menus, settings), AutoRefresh, JobAlertService, Total Filters menu, VpnService, IeTab.

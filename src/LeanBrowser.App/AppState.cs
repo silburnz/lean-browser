@@ -47,6 +47,7 @@ static class AppState
     public static void LogCrash(Exception ex)
     {
         try { File.AppendAllText(AppPaths.CrashLog, DateTime.Now.ToString("u") + " " + ex + Environment.NewLine); } catch { }
+        Diag.Log("crash", ex.GetType().Name + ": " + ex.Message + " | " + (ex.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim(), DiagLevel.Error);
     }
 }
 

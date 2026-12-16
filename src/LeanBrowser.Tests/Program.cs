@@ -285,5 +285,59 @@ Console.WriteLine("IE mode is never used for YouTube and other big sites");
     Check(!parsed.IsIeMode("https://m.youtube.com/") && parsed.IsIeMode("http://192.168.1.64/doc/page/preview.asp"), "an old saved youtube IE rule is ignored; the NVR rule still works");
 }
 
+Console.WriteLine("Diagnostics redaction (same rules as inject/ar/diagnostics.js)");
+{
+    Check(Redact.Text("job CPM123456 done") == "job [order] done", "order numbers (CPM123456)");
+    Check(Redact.Text("ORD-98765 and WO 4455") == "[order] and [order]", "order numbers (ORD-, WO)");
+    Check(Redact.Text("site at SW1A 1AA today") == "site at [postcode] today", "UK postcodes");
+    Check(Redact.Text("mail neil.s@example.co.uk") == "mail [email]", "email addresses");
+    Check(Redact.Text("call 07700 900123, now") == "call [phone], now" && Redact.Text("ring +447700900123.") == "ring [phone].", "phone numbers");
+    Check(Redact.Text("ref 1234567") == "ref [number]", "long numbers (6+)");
+    Check(Redact.Text("https://tm.example.com/orders?job=CPM12345&x=1#top") == "https://tm.example.com/orders?[query]#[hash]", "URL query and hash removed");
+    Check(Redact.Text("https://admin:pw@192.168.1.64/doc") == "https://[credentials]@192.168.1.64/doc", "URL credentials removed");
+    Check(Redact.Text("password=hunter2 token: abc") == "password=[secret] token=[secret]", "secret key=value pairs");
+    Check(Redact.Text(@"C:\Users\Neil\AppData\Local\LeanBrowser") == @"C:\Users\[user]\AppData\Local\LeanBrowser", "Windows user name in paths");
+    var st = Redact.Settings("ja.ntfyTopic=my-secret-topic\nsearch.engine=duckduckgo\nja.ntfyServer=https://ntfy.sh\n");
+    Check(st.Contains("ja.ntfyTopic=[secret]") && st.Contains("search.engine=duckduckgo") && st.Contains("ja.ntfyServer=https://ntfy.sh"), "settings export removes the ntfy topic, keeps harmless values");
+}
+
+Console.WriteLine("Diagnostics log rotation (2 MB cap, one .old)");
+{
+    var dir = Path.Combine(Path.GetTempPath(), "lb-diag-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
+    var log = new RotatingLog(Path.Combine(dir, "diagnostics.log"), 4096);
+    var line = new string('x', 100);
+    for (int i = 0; i < 45; i++) log.Append(i + " " + line);
+    Check(File.Exists(log.Path) && new FileInfo(log.Path).Length <= 4096 + 200, "log stays near the cap");
+    Check(File.Exists(log.OldPath), "rotated to .old once past the cap");
+    for (int i = 0; i < 60; i++) log.Append(i + " " + line);
+    Check(Directory.GetFiles(dir).Length == 2, "only the log and one .old are kept (" + Directory.GetFiles(dir).Length + " files)");
+    var ro = new RotatingLog(Path.Combine(dir, "no-such-dir", "x.log"), 100);
+    ro.Append("a"); Check(true, "unwritable path never throws");
+    Directory.Delete(dir, true);
+}
+
+Console.WriteLine("Diagnostics status aggregation");
+{
+    var st = new DiagStatus();
+    var now = new DateTime(2026, 12, 16, 12, 0, 0);
+    DiagEvent E(string area, DiagLevel l, string m, int minutesAgo) => new() { Time = now.AddMinutes(-minutesAgo), Area = area, Level = l, Message = m };
+    Check(st.For("vpn", now).Level == DiagLevel.Info && st.For("vpn", now).Last == "no events yet", "area with no events: OK, 'no events yet'");
+    st.Add(E("vpn", DiagLevel.Error, "command failed", 5));
+    st.Add(E("vpn", DiagLevel.Info, "ran nordvpn", 1));
+    Check(st.For("vpn", now).Level == DiagLevel.Error && st.For("vpn", now).Last.EndsWith("ran nordvpn"), "an error stays an error after later info lines; last event shown");
+    st.Add(E("autorefresh", DiagLevel.Warn, "fell back to reload", 2));
+    Check(st.For("autorefresh", now).Level == DiagLevel.Warn, "warning -> Warning");
+    st.Add(E("dislikes", DiagLevel.Error, "old failure", 45));
+    st.Add(E("dislikes", DiagLevel.Ok, "video x: dislikes 12", 1));
+    Check(st.For("dislikes", now).Level == DiagLevel.Ok, "errors older than 30 minutes no longer count");
+    st.Add(E("tabs", DiagLevel.Info, "opened tab", 0));
+    Check(st.For("tabs", now).Level == DiagLevel.Ok, "info only -> OK");
+    Check(st.Recent()[0].Message == "opened tab" && st.Recent().Count == 6, "recent events newest first");
+    for (int i = 0; i < 1500; i++) st.Add(E("tabs", DiagLevel.Info, "e" + i, 0));
+    Check(st.Recent(5000).Count == DiagStatus.RecentMax, "recent events capped at " + DiagStatus.RecentMax);
+    Check(st.Summary(now).Split('\n').Count(l => l.Trim().Length > 0) == DiagStatus.Areas.Length, "summary lists every feature");
+    Check(E("ie", DiagLevel.Error, "boom", 0).Line.Contains("[ie] ERROR boom"), "log line format: [area] LEVEL message");
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

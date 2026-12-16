@@ -23,7 +23,7 @@ static class VpnService
         foreach (var c in cmds)
         {
             var exe = Environment.ExpandEnvironmentVariables(c.FileName);
-            if (!File.Exists(exe)) { log.Add("Not installed: " + exe); break; }
+            if (!File.Exists(exe)) { log.Add("Not installed: " + exe); Diag.Log("vpn", "not installed: " + exe, DiagLevel.Warn); break; }
             if (c.Note != null) log.Add(c.Note);
             try
             {
@@ -33,6 +33,8 @@ static class VpnService
                     if (c.Elevate) psi.Verb = "runas";
                     using var p = Process.Start(psi);
                     if (p != null && c.Arguments.Length > 0) await Task.Run(() => p.WaitForExit(60000));
+                    Diag.Log("vpn", "ran " + Path.GetFileName(exe) + " " + c.Arguments + (c.Elevate ? " (admin prompt)" : "") + (p != null && c.Arguments.Length > 0 && p.HasExited ? " -> exit " + p.ExitCode : " -> started"),
+                        p != null && c.Arguments.Length > 0 && p.HasExited && p.ExitCode != 0 ? DiagLevel.Warn : DiagLevel.Ok);
                     log.Add((c.Elevate ? "(admin) " : "") + Path.GetFileName(exe) + " " + c.Arguments + (p != null && c.Arguments.Length > 0 && p.HasExited ? " -> exit " + p.ExitCode : ""));
                 }
                 else
@@ -42,11 +44,13 @@ static class VpnService
                     var outTask = p.StandardOutput.ReadToEndAsync(); var errTask = p.StandardError.ReadToEndAsync();
                     await Task.Run(() => p.WaitForExit(60000));
                     var output = ((await outTask) + " " + (await errTask)).Trim();
+                    Diag.Log("vpn", "ran " + Path.GetFileName(exe) + " " + c.Arguments + " -> exit " + (p.HasExited ? p.ExitCode.ToString() : "still running") + (output.Length > 0 ? ": " + output : ""),
+                        p.HasExited && p.ExitCode == 0 ? DiagLevel.Ok : DiagLevel.Warn);
                     log.Add(Path.GetFileName(exe) + " " + c.Arguments + " -> exit " + (p.HasExited ? p.ExitCode.ToString() : "still running") + (output.Length > 0 ? ": " + output : ""));
                 }
             }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { log.Add("Cancelled at the Windows admin prompt."); break; }
-            catch (Exception ex) { log.Add("Failed: " + ex.Message); break; }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { Diag.Log("vpn", "cancelled at the Windows admin prompt", DiagLevel.Warn); log.Add("Cancelled at the Windows admin prompt."); break; }
+            catch (Exception ex) { Diag.Log("vpn", "command failed: " + ex.Message, DiagLevel.Error); log.Add("Failed: " + ex.Message); break; }
         }
         return string.Join("\n", log);
     }
@@ -54,6 +58,12 @@ static class VpnService
     public static async Task<string> Switch(VpnProfile? to)
     {
         var log = "";
+        if (to != null)
+        {
+            var info = VpnCatalog.Get(to.Provider);
+            Diag.Log("vpn", "switch to " + to.Name + ": provider " + info.Name + (IsInstalled(info) ? " (client found)" : " (client not found)") + (to.UsesConfig ? ", uses a config file" : ""));
+        }
+        else Diag.Log("vpn", "disconnect requested");
         if (Active != null) log += "Disconnecting " + Active.Name + "...\n" + await Run(Active.Disconnect(Exists)) + "\n";
         Active = null;
         if (to != null) { log += "Connecting " + to.Name + "...\n" + await Run(to.Connect(Exists)); Active = to; }

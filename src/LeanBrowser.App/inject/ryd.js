@@ -14,6 +14,10 @@
   catch (e) { fmt = { format: function (n) { return String(n); } }; }
   var TIP = 'Dislikes (estimate) from Return YouTube Dislike';
 
+  // Optional diagnostics: tell the host app (Lean Browser desktop) how each fetch went. No-op elsewhere.
+  function tell(id, ok, dislikes, error) {
+    try { if (window.CefSharp && CefSharp.PostMessage) CefSharp.PostMessage(JSON.stringify({ kind: 'ryd', id: id, ok: ok, dislikes: dislikes, error: error })); } catch (e) { }
+  }
   function videoId() {
     var m = /^\/shorts\/([A-Za-z0-9_-]{6,})/.exec(location.pathname);
     if (m) return { id: m[1], shorts: true };
@@ -29,9 +33,11 @@
     pending[id] = 1;
     getJson(API + encodeURIComponent(id)).then(function (j) {
       delete pending[id]; fails = 0;
-      if (j && typeof j.dislikes === 'number') { cache[id] = j.dislikes; apply(); }
-    }, function () {
+      if (j && typeof j.dislikes === 'number') { cache[id] = j.dislikes; apply(); tell(id, true, j.dislikes, ''); }
+      else tell(id, false, '', 'unexpected answer from the API');
+    }, function (err) {
       delete pending[id]; fails++;
+      tell(id, false, '', String(err && err.message || err || 'failed'));
       nextTry = Date.now() + Math.min(60000, 2000 * fails); // back off; the API rate-limits
     });
   }

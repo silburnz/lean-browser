@@ -1,4 +1,4 @@
-# Lean Browser 0.3.1
+# Lean Browser 0.3.2
 
 StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
 
@@ -11,6 +11,12 @@ StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CE
 It contains no Microsoft or Google telemetry code paths: there is no crash reporter, sync, sign-in, Safe Browsing, spell-check downloads, translate or search suggestions.
 
 **Keep this repo local.** It contains Totalmobile-related code: never push it, and commit by explicit path only.
+
+## New in 0.3.2: app-wide diagnostics
+- **One log for everything:** %LOCALAPPDATA%\LeanBrowser\diagnostics.log. Lines are timestamped and tagged by area: startup, tabs, navigation, adblock, dislikes, autorefresh, jobalert, filters, vpn, menus, settings, ie, crash. The file is capped at 2 MB and rotates to diagnostics.log.old. adblock.log, ie.log and crash.log are unchanged, and their lines are also copied into diagnostics.log.
+- **☰ Menu > Diagnostics...** opens the Diagnostics window. It shows each feature's status (OK, Warning or Error, meaning the worst warning or error in the last 30 minutes) with its last event, plus a scrollable list of recent events that can be filtered by area. Buttons: Open log folder, Export diagnostics, Copy summary. The window resizes and nothing is clipped.
+- **Export diagnostics** writes LeanBrowser-diagnostics-<date>-<time>.zip to the Desktop. It contains the logs, a status summary, settings with secrets removed, and version info. Personal data is redacted with the same rules as Auto Refresh's diagnostics (order numbers, postcodes, emails, phones, long numbers), plus URL queries, URL credentials and the Windows user name. Cookies, passwords, history, bookmarks and CCTV/NVR credentials are never included.
+- **No telemetry:** diagnostics stay on this PC and nothing is sent anywhere.
 
 ## New in 0.3.1
 - **YouTube ads, document-start injection that doesn't depend on DevTools.** For HTML pages with scriptlets (YouTube included), the app now rewrites the page as it streams in. Lean Browser puts its ad-block script just before the page's first script tag and reuses that tag's CSP nonce. The scriptlets (json-prune etc.) are then in place before YouTube's inline player data runs. The DevTools new-document hook (now with Page.enable) and the OnContextCreated fallback are still there. Whichever copy runs first wins, and the others do nothing.

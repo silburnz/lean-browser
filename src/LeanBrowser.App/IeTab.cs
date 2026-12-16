@@ -22,12 +22,12 @@ sealed class IeTab : IBrowserTab
     public IeTab()
     {
         _web.DocumentTitleChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
-        _web.Navigated += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
-        _web.DocumentCompleted += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
+        _web.Navigated += (_, e) => { Diag.Log("ie", "navigated to " + (e.Url?.ToString() ?? "")); StateChanged?.Invoke(this, EventArgs.Empty); };
+        _web.DocumentCompleted += (_, e) => { Diag.Log("ie", "page loaded: " + (e.Url?.ToString() ?? "") + " (title: " + Title + ")"); StateChanged?.Invoke(this, EventArgs.Empty); };
         _web.Navigating += (_, e) =>
         {
             var u = e.Url?.ToString() ?? "";
-            if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase) && LeanBrowser.Core.SiteRules.NeverIe(u)) { e.Cancel = true; WantsChromium?.Invoke(u); }
+            if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase) && LeanBrowser.Core.SiteRules.NeverIe(u)) { e.Cancel = true; Diag.Log("ie", "blocked a site that never runs in IE mode, opening it in a normal tab: " + u, DiagLevel.Warn); WantsChromium?.Invoke(u); }
         };
         _web.HandleCreated += (_, _) =>
         {
@@ -53,14 +53,21 @@ sealed class IeTab : IBrowserTab
         }
     }
     /// <summary>Polled by the form's 1 s timer: raises StateChanged when the title/URL changed without an event.</summary>
-    public void Poll() { var now = Title + "|" + Url; if (now != _lastTitle) { _lastTitle = now; StateChanged?.Invoke(this, EventArgs.Empty); } }
+    string _lastUrl = "";
+    public void Poll()
+    {
+        var now = Title + "|" + Url;
+        if (now != _lastTitle) { _lastTitle = now; StateChanged?.Invoke(this, EventArgs.Empty); }
+        // MSHTML doesn't reliably raise Navigated/DocumentCompleted for frames and plugin pages, so log page changes seen here
+        if (Url.Length > 0 && Url != _lastUrl) { _lastUrl = Url; Diag.Log("ie", "showing " + Url + " (title: " + Title + ")"); }
+    }
     public bool IsIeMode => true;
     public bool IsPrivate => false;
-    public void Navigate(string url) { if (LeanBrowser.Core.SiteRules.NeverIe(url)) { WantsChromium?.Invoke(url); return; } _web.Navigate(url); }
+    public void Navigate(string url) { if (LeanBrowser.Core.SiteRules.NeverIe(url)) { Diag.Log("ie", "refused to open in IE mode, using a normal tab: " + url, DiagLevel.Warn); WantsChromium?.Invoke(url); return; } _web.Navigate(url); }
     public void GoBack() { if (_web.CanGoBack) _web.GoBack(); }
     public void GoForward() { if (_web.CanGoForward) _web.GoForward(); }
     public void Reload() => _web.Refresh(WebBrowserRefreshOption.Completely);
-    public void Close() { Fullscreen?.Dispose(); _web.Dispose(); }
+    public void Close() { Diag.Log("ie", "IE tab closed"); Fullscreen?.Dispose(); _web.Dispose(); }
 }
 
 /// <summary>Per-user (HKCU) IE zone setup for the CCTV site: Trusted Sites + ActiveX allowed in that zone only.</summary>

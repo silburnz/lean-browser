@@ -32,6 +32,7 @@ sealed class CefTab : IBrowserTab
     volatile string _url;
     string _title = "";
     public int BlockedCount;
+    readonly List<System.Threading.Timer> _diagTimers = new();
     // Hosts whose document-start ad-block script is registered in this tab (host -> DevTools script id, "" while pending).
     readonly ConcurrentDictionary<string, string> _abScripts = new(StringComparer.OrdinalIgnoreCase);
     DevToolsClient? _devTools;
@@ -76,6 +77,22 @@ sealed class CefTab : IBrowserTab
         _web.LifeSpanHandler = new TabLifeSpanHandler(this);
         _web.RenderProcessMessageHandler = new TabRenderHandler(this);
         _web.MenuHandler = new TabMenuHandler(this);
+        _web.LoadError += (_, e) =>
+        {
+            if (e.ErrorCode == CefErrorCode.Aborted) return; // normal when a load is replaced by another
+            Diag.Log("navigation", (e.Frame?.IsMain == false ? "frame" : "page") + " failed to load: " + e.ErrorCode + " " + (e.ErrorText ?? "") + " " + (IsPrivate ? "(private tab)" : e.FailedUrl ?? ""), DiagLevel.Error);
+        };
+        _web.FrameLoadEnd += (_, e) =>
+        {
+            if (!e.Frame.IsMain || !e.Url.StartsWith("http")) return;
+            if (!AppState.Sites.IsBlockingEnabled(e.Url)) { Diag.Log("adblock", "Shield off for this site: " + e.Url); return; }
+            var blocked = BlockedCount;
+            var t = new System.Threading.Timer(_ => Diag.Log("adblock", "page loaded " + e.Url + ": " + blocked + " request(s) blocked" +
+                (AbVia.Length > 0 ? ", " + AbScriptlets + " scriptlet(s) via " + AbVia + ", " + AbHide + " hide rule(s)" : ", page script not reported") +
+                (AbError.Length > 0 ? ", scriptlet error: " + AbError : "") + (YtAds >= 0 ? ", YouTube ad data left: " + YtAds : ""),
+                AbError.Length > 0 ? DiagLevel.Warn : DiagLevel.Info), null, 2500, System.Threading.Timeout.Infinite);
+            lock (_diagTimers) { if (_diagTimers.Count > 20) { _diagTimers[0].Dispose(); _diagTimers.RemoveAt(0); } _diagTimers.Add(t); }
+        };
         _web.DownloadHandler = CefSharp.Fluent.DownloadHandler.AskUser();
         _web.JavascriptMessageReceived += OnJsMessage;
         _web.AddressChanged += (_, e) => { _url = e.Address; UI(Changed); };
@@ -187,6 +204,17 @@ sealed class CefTab : IBrowserTab
         var m = Json.Obj(raw);
         if (m == null || !m.TryGetValue("kind", out var kind)) return;
         var frame = e.Frame;
+        if ((string)kind == "ryd")
+        {
+            try
+            {
+                string Str(string k) => m.TryGetValue(k, out var v) ? Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "" : "";
+                bool ok = m.TryGetValue("ok", out var ov) && ov is bool ob && ob;
+                Diag.Log("dislikes", "video " + Str("id") + ": " + (ok ? "dislikes " + Str("dislikes") : "fetch failed: " + Str("error")), ok ? DiagLevel.Ok : DiagLevel.Warn);
+            }
+            catch { }
+            return;
+        }
         if ((string)kind == "ab-status")
         {
             try
@@ -276,6 +304,11 @@ sealed class CefTab : IBrowserTab
 
 sealed class TabRequestHandler : RequestHandler
 {
+    protected override void OnRenderProcessTerminated(IWebBrowser chromiumWebBrowser, IBrowser browser, CefTerminationStatus status, int errorCode, string errorMessage)
+    {
+        Diag.Log("crash", "page renderer stopped: " + status + " (code " + errorCode + ") " + (errorMessage ?? ""), DiagLevel.Error);
+    }
+
     readonly CefTab _tab;
     readonly TabResourceHandler _res;
     public TabRequestHandler(CefTab tab) { _tab = tab; _res = new TabResourceHandler(tab); }

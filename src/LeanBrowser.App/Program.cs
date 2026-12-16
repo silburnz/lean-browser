@@ -9,13 +9,23 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        Application.ThreadException += (_, e) => AppState.LogCrash(e.Exception);
+        Diag.Startup(args);
+        if (args.Contains("--diagnostics"))
+        {
+            // test hook: opens only the Diagnostics window (no CEF), used to check it under Wine on the build box
+            Application.EnableVisualStyles();
+            Diag.Log("menus", "Diagnostics window opened (--diagnostics)");
+            Application.Run(new DiagnosticsForm(exportNow: args.Contains("--export")));
+            return;
+        }
+        Application.ThreadException += (_, e) => { Diag.Log("crash", "UI thread exception", DiagLevel.Error); AppState.LogCrash(e.Exception); };
+        TaskScheduler.UnobservedTaskException += (_, e) => { Diag.Log("crash", "background task exception: " + e.Exception.GetBaseException().Message, DiagLevel.Error); e.SetObserved(); };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { if (e.ExceptionObject is Exception ex) AppState.LogCrash(ex); };
         IeEmulation.Enable();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        try { CefSetup.Initialize(); }
+        try { CefSetup.Initialize(); Diag.EngineStarted(); }
         catch (Exception ex)
         {
             AppState.LogCrash(ex);
@@ -36,6 +46,7 @@ static class Program
         AppState.SaveHistory();
         JobAlertService.Stop();
         Cef.Shutdown();
+        Diag.Log("startup", "Lean Browser closed");
     }
 }
 

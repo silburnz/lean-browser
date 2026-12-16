@@ -30,10 +30,11 @@ sealed class AutoRefreshController
     {
         Options.SaveFor(AppState.Settings, Site); AppState.SaveSettings();
         Running = true; Problem = false; _due = DateTime.Now + Options.NextDelay(_rng);
+        Diag.Log("autorefresh", "started on " + Site + ": mode " + Options.Mode + ", every " + Options.NextDelay(_rng).TotalSeconds.ToString("0") + " s (randomised), fallback reload " + Options.FallbackReload);
         Status = "Running"; _timer.Start(); Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public void Stop() { Running = false; _timer.Stop(); Status = "Off"; Problem = false; Changed?.Invoke(this, EventArgs.Empty); }
+    public void Stop() { if (Running) Diag.Log("autorefresh", "stopped on " + Site + " (last status: " + Status + ")"); Running = false; _timer.Stop(); Status = "Off"; Problem = false; Changed?.Invoke(this, EventArgs.Empty); }
 
     public TimeSpan Remaining => Running ? (_due - DateTime.Now < TimeSpan.Zero ? TimeSpan.Zero : _due - DateTime.Now) : TimeSpan.Zero;
 
@@ -54,13 +55,13 @@ sealed class AutoRefreshController
         if (Options.OnlyWhenBackground && _tab.Owner.IsForegroundTab(_tab)) { Status = "Skipped: tab is in front"; Changed?.Invoke(this, EventArgs.Empty); return; }
         _busy = true;
         try { await RefreshOnce(); }
-        catch (Exception ex) { Status = "Error: " + ex.Message; Problem = true; }
+        catch (Exception ex) { Status = "Error: " + ex.Message; Problem = true; Diag.Log("autorefresh", Site + ": error " + ex.Message, DiagLevel.Error); }
         finally { _busy = false; Changed?.Invoke(this, EventArgs.Empty); }
     }
 
     public async Task RefreshOnce()
     {
-        if (Options.Mode == RefreshMode.Reload) { _tab.Reload(); Status = "Reloaded at " + DateTime.Now.ToString("HH:mm:ss"); Problem = false; return; }
+        if (Options.Mode == RefreshMode.Reload) { _tab.Reload(); Status = "Reloaded at " + DateTime.Now.ToString("HH:mm:ss"); Problem = false; Diag.Log("autorefresh", Site + ": full page reload (reload mode chosen)"); return; }
         object picked = Options.PickedButtonJson.Length > 0 ? Json.Any(Options.PickedButtonJson) ?? "" : "";
         var answers = await _tab.Dispatch(new Dictionary<string, object>
         {
@@ -76,14 +77,15 @@ sealed class AutoRefreshController
                 var n = d.TryGetValue("name", out var nn) ? nn?.ToString() ?? name : name;
                 // Belt and braces: the page script already refuses these, but never report success for a forbidden label.
                 if (TotalmobileSafety.IsForbidden(n)) { Status = "Refused a booking control"; Problem = true; Stop(); return; }
-                Status = "Clicked " + n + " at " + DateTime.Now.ToString("HH:mm:ss"); Problem = false; return;
+                Status = "Clicked " + n + " at " + DateTime.Now.ToString("HH:mm:ss"); Problem = false; Diag.Log("autorefresh", Site + ": clicked " + n, DiagLevel.Ok); return;
             }
             if (d.TryGetValue("reason", out var r) && r is string rs && rs != "not-found") reason = rs;
         }
-        if (reason == "typing") { Status = "Skipped: you're typing in a search box"; _due = DateTime.Now.AddSeconds(3); return; }
-        if (reason == "unsafe") { Status = "Refused: that's a booking/allocation control"; Problem = true; return; }
-        if (Options.FallbackReload) { _tab.Reload(); Status = "! " + name + " not found, reloaded instead"; Problem = true; return; }
+        if (reason == "typing") { Diag.Log("autorefresh", Site + ": skipped, user typing in a search box"); Status = "Skipped: you're typing in a search box"; _due = DateTime.Now.AddSeconds(3); return; }
+        if (reason == "unsafe") { Diag.Log("autorefresh", Site + ": refused, the target is a booking/allocation control", DiagLevel.Warn); Status = "Refused: that's a booking/allocation control"; Problem = true; return; }
+        if (Options.FallbackReload) { _tab.Reload(); Status = "! " + name + " not found, reloaded instead"; Problem = true; Diag.Log("autorefresh", Site + ": " + name + " button not found (" + reason + "), fell back to a full page reload", DiagLevel.Warn); return; }
         Status = "! " + name + " button not found"; Problem = true;
+        Diag.Log("autorefresh", Site + ": " + name + " button not found (" + reason + "), no reload (fallback off)", DiagLevel.Warn);
     }
 }
 

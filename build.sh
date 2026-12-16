@@ -4,8 +4,8 @@
 # Needs: rustup with target i686-pc-windows-gnu, gcc-mingw-w64-i686, p7zip-full, node, dotnet.
 set -euo pipefail
 cd "$(dirname "$0")"
-VER=0.3.1
-PREV=0.3.0
+VER=0.3.2
+PREV=0.3.1
 export PATH="$HOME/.cargo/bin:$PATH"
 WORK=/workspace/lean-browser-work/res
 

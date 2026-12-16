@@ -22,6 +22,11 @@ static class AdLog
                 var fi = new FileInfo(path);
                 if (fi.Exists && fi.Length > 2 * 1024 * 1024) { var old = path + ".old"; if (File.Exists(old)) File.Delete(old); File.Move(path, old); }
                 File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + line.Replace("\r", " ").Replace("\n", " ") + "\r\n", Encoding.UTF8);
+                // mirror into the unified diagnostics log (0.3.2)
+                var flat = line.Trim();
+                var lvl = flat.IndexOf("ERROR", StringComparison.Ordinal) >= 0 || flat.IndexOf("FAILED", StringComparison.Ordinal) >= 0 || flat.IndexOf("failed", StringComparison.Ordinal) >= 0 ? DiagLevel.Error
+                    : flat.IndexOf("no script", StringComparison.Ordinal) >= 0 || flat.IndexOf("NOT loaded", StringComparison.Ordinal) >= 0 ? DiagLevel.Warn : DiagLevel.Info;
+                Diag.Log(path == IePath ? "ie" : "adblock", flat, lvl);
             }
         }
         catch { }

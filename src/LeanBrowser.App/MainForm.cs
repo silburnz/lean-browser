@@ -59,17 +59,22 @@ sealed class MainForm : Form
         _address.Enter += (_, _) => BeginInvoke(new Action(() => _address.SelectAll()));
 
         _shield.ButtonClick += (_, _) => ToggleShield();
+        _shield.DropDownOpening += (_, _) => Diag.Log("menus", "shield menu opened");
         _shield.DropDownOpening += (_, _) => BuildShieldMenu();
         _autoRefresh.Click += (_, _) => { if (Current is CefTab t) ShowAutoRefresh(t); else MessageBox.Show(this, "Auto Refresh works in normal and private tabs, not IE mode.", "Auto Refresh"); };
         _alerts.Click += (_, _) => ShowJobAlerts();
+        _filters.DropDownOpening += (_, _) => Diag.Log("menus", "filters menu opened");
         _filters.DropDownOpening += async (_, _) => await BuildFiltersMenu();
+        _ie.DropDownOpening += (_, _) => Diag.Log("menus", "ie menu opened");
         _ie.DropDownOpening += (_, _) => BuildIeMenu();
+        _vpn.DropDownOpening += (_, _) => Diag.Log("menus", "vpn menu opened");
         _vpn.DropDownOpening += (_, _) => BuildVpnMenu();
+        _hiddenBtn.DropDownOpening += (_, _) => Diag.Log("menus", "hidden menu opened");
         _hiddenBtn.DropDownOpening += (_, _) => BuildHiddenMenu();
         MenuFit.Attach(_nav, this); MenuFit.Attach(_tools, this);
         try { Icon = AppIcon.Get(); } catch { }
         foreach (var k in AppState.Sites.All.Where(kv => kv.Value.IeMode && SiteRules.NeverIe(kv.Key)).Select(kv => kv.Key).ToList())
-        { AppState.Sites.SetIeMode(k, false); AppState.SaveSites(); } // YouTube etc. never run in the IE tab
+        { AppState.Sites.SetIeMode(k, false); AppState.SaveSites(); Diag.Log("settings", "removed a saved IE-mode rule for " + k + " (that site never runs in the IE tab)", DiagLevel.Warn); } // YouTube etc. never run in the IE tab
         _star.Click += (_, _) => ToggleBookmark();
         BuildEngineMenu(); BuildMainMenu(); BuildBookmarksMenu();
         AppState.BookmarksChanged += OnBookmarksChanged;
@@ -149,6 +154,8 @@ sealed class MainForm : Form
 
     // ----- tabs -----
 
+    static string DiagUrl(string url, bool priv) => priv ? "(private tab)" : url;
+
     public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null, int at = -1)
     {
         bool priv = isPrivate ?? _isPrivateWindow;
@@ -172,6 +179,7 @@ sealed class MainForm : Form
         tab.StateChanged += (_, _) => { if (IsDisposed) return; SetLabel(page); if (tab == Current) UpdateChrome(); };
         if (!_tabs.IsHandleCreated) { var _ = _tabs.Handle; } // TabPages.Insert is silently ignored before the handle exists
         int idx = at >= 0 && at < _tabs.TabCount ? at : _tabs.TabCount - 1;
+        Diag.Log("tabs", "opened " + (priv ? "private " : "") + (ie ? "IE-mode " : "") + "tab " + DiagUrl(url, priv));
         _tabs.TabPages.Insert(idx, page);
         _tabs.SelectedTab = page;
         FitTabs();
@@ -231,6 +239,7 @@ sealed class MainForm : Form
     {
         if (tp == _plusPage) return;
         var t = tp.Tag as IBrowserTab;
+        if (t != null) Diag.Log("tabs", "closed " + (t.IsIeMode ? "IE-mode " : "") + (_hidden.Contains(tp) ? "hidden " : "") + "tab " + DiagUrl(t.Url, t.IsPrivate));
         if (_hidden.Remove(tp)) { t?.Close(); tp.Dispose(); UpdateHiddenButton(); return; }
         SelectNeighbour(tp);
         _tabs.TabPages.Remove(tp);
@@ -362,7 +371,7 @@ sealed class MainForm : Form
         {
             var id = e.Id;
             var item = new ToolStripMenuItem(e.Name) { Checked = AppState.SearchEngine == id };
-            item.Click += (_, _) => { AppState.SearchEngine = id; BuildEngineMenu(); };
+            item.Click += (_, _) => { AppState.SearchEngine = id; Diag.Log("settings", "search engine set to " + id); BuildEngineMenu(); };
             _engine.DropDownItems.Add(item);
         }
         _engine.DropDownItems.Add(new ToolStripSeparator());
@@ -371,6 +380,14 @@ sealed class MainForm : Form
         _engine.DropDownItems.Add(img);
         _engine.DropDownItems.Add(new ToolStripMenuItem("No search suggestions are fetched from any engine.") { Enabled = false });
         _engine.Text = SearchEngines.Get(AppState.SearchEngine).Name + (AppState.ImagesMode ? " Images" : "");
+    }
+
+    static DiagnosticsForm? _diagForm;
+    internal static void ShowDiagnostics()
+    {
+        Diag.Log("menus", "Diagnostics window opened");
+        if (_diagForm == null || _diagForm.IsDisposed) { _diagForm = new DiagnosticsForm(); _diagForm.Show(); }
+        else { if (_diagForm.WindowState == FormWindowState.Minimized) _diagForm.WindowState = FormWindowState.Normal; _diagForm.Activate(); }
     }
 
     void BuildMainMenu()
@@ -383,16 +400,22 @@ sealed class MainForm : Form
         _menu.DropDownItems.Add(new ToolStripSeparator());
         Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); RefreshAutocomplete(); });
         var tm = new ToolStripMenuItem("Totalmobile features (Auto Refresh, Job Alert, Total Filters)") { Checked = AppState.TotalmobileFeatures };
-        tm.Click += (_, _) => { AppState.TotalmobileFeatures = !AppState.TotalmobileFeatures; BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
+        tm.Click += (_, _) => { AppState.TotalmobileFeatures = !AppState.TotalmobileFeatures; Diag.Log("settings", "Totalmobile features " + (AppState.TotalmobileFeatures ? "on" : "off")); BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
         var ryd = new ToolStripMenuItem("Show YouTube dislikes (Return YouTube Dislike)") { Checked = AppState.ShowDislikes };
-        ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; BuildMainMenu(); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
+        ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; Diag.Log("settings", "YouTube dislikes " + (AppState.ShowDislikes ? "on" : "off")); BuildMainMenu(); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
         _menu.DropDownItems.Add(ryd);
+        Add(_menu, "Diagnostics...", ShowDiagnostics);
         Add(_menu, "Open data folder", () => System.Diagnostics.Process.Start("explorer.exe", AppPaths.Root));
-        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.3.1 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.3.2 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
     }
 
-    static void Add(ToolStripDropDownItem m, string text, Action a) { var i = new ToolStripMenuItem(text); i.Click += (_, _) => a(); m.DropDownItems.Add(i); }
+    static void Add(ToolStripDropDownItem m, string text, Action a)
+    {
+        var i = new ToolStripMenuItem(text);
+        i.Click += (_, _) => { Diag.Log("menus", (m.Text.Length > 0 ? m.Text.Replace("&", "") + " > " : "") + text.Replace("&", "")); a(); };
+        m.DropDownItems.Add(i);
+    }
 
     void BuildBookmarksMenu()
     {
@@ -423,6 +446,7 @@ sealed class MainForm : Form
     {
         if (Current is not CefTab t) return;
         AppState.Sites.ToggleBlocking(t.Url); AppState.SaveSites(); UpdateChrome();
+        Diag.Log("settings", "Shield " + (AppState.Sites.IsBlockingEnabled(t.Url) ? "on" : "off") + " for " + SiteRules.KeyFor(t.Url));
         // drop the tab's document-start ad-block scripts first, so a page with the Shield off really loads without them
         t.ResetAdScriptsAsync().ContinueWith(_ => t.UI(t.Reload));
     }
@@ -475,7 +499,7 @@ sealed class MainForm : Form
         if (builtin != null && Json.Any(builtin) is object[] arr) presets.AddRange(arr.OfType<Dictionary<string, object>>());
         if (Json.Any(AppState.Settings.Get("tf.user", "[]")) is object[] user) presets.AddRange(user.OfType<Dictionary<string, object>>());
         _filters.DropDownItems.Clear();
-        if (presets.Count == 0) _filters.DropDownItems.Add(new ToolStripMenuItem("Open the Totalmobile orders screen first") { Enabled = false });
+        if (presets.Count == 0) { Diag.Log("filters", "Filters menu: no presets (the Totalmobile orders screen isn't open in this tab)"); _filters.DropDownItems.Add(new ToolStripMenuItem("Open the Totalmobile orders screen first") { Enabled = false }); }
         foreach (var p in presets)
         {
             var preset = p;
@@ -486,6 +510,7 @@ sealed class MainForm : Form
                 var res = await t.DispatchAsync(new Dictionary<string, object> { ["type"] = "tf:apply", ["preset"] = preset });
                 var best = res.Select(Json.Obj).FirstOrDefault(d => d != null && !d.ContainsKey("error")) ?? res.Select(Json.Obj).FirstOrDefault();
                 _status.Text = best == null ? "Total Filters: no filter bar found in this tab." : "Total Filters: " + Short2(Json.Serialize(best), 200);
+                Diag.Log("filters", "preset \"" + name + "\": " + _status.Text, best == null ? DiagLevel.Warn : DiagLevel.Ok);
             });
         }
         _filters.DropDownItems.Add(new ToolStripSeparator());
@@ -498,11 +523,12 @@ sealed class MainForm : Form
             var list = (Json.Any(AppState.Settings.Get("tf.user", "[]")) as object[] ?? new object[0]).ToList();
             list.Add(new Dictionary<string, object> { ["id"] = "user-" + DateTime.Now.Ticks, ["name"] = name!, ["fields"] = fields });
             AppState.Settings.Set("tf.user", Json.Serialize(list)); AppState.SaveSettings();
+            Diag.Log("filters", "saved a filter preset");
         });
         Add(_filters, "Delete saved presets...", () =>
         {
             if (MessageBox.Show(this, "Delete all your saved presets? Built-in presets stay.", "Total Filters", MessageBoxButtons.YesNo) == DialogResult.Yes)
-            { AppState.Settings.Set("tf.user", "[]"); AppState.SaveSettings(); }
+            { AppState.Settings.Set("tf.user", "[]"); AppState.SaveSettings(); Diag.Log("filters", "deleted saved filter presets"); }
         });
         _filters.DropDownItems.Add(new ToolStripMenuItem("Only clicks filter controls, never booking/allocation/release.") { Enabled = false });
     }
@@ -528,6 +554,7 @@ sealed class MainForm : Form
                     url = a; replace = false;
                 }
                 AppState.Sites.SetIeMode(url, true); AppState.SaveSites();
+                Diag.Log("settings", "IE mode remembered for " + SiteRules.KeyFor(url));
                 var ask = MessageBox.Show(this, "Also add " + SiteRules.KeyFor(url) + " to Trusted Sites and allow ActiveX in that zone (your Windows account only)? The Hikvision plugin needs this.",
                     "IE mode", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (ask == DialogResult.Yes) MessageBox.Show(this, IeSetup.SetupSite(url), "IE mode");
@@ -538,7 +565,7 @@ sealed class MainForm : Form
         {
             Add(_ie, "Set up Trusted Sites + ActiveX for this site", () => MessageBox.Show(this, IeSetup.SetupSite(url), "IE mode"));
             Add(_ie, "Plugin won't load? Open in Edge (IE mode fallback)", () => MessageBox.Show(this, IeSetup.OpenInEdge(url), "IE mode"));
-            Add(_ie, "Stop using IE mode for this site", () => { AppState.Sites.SetIeMode(url, false); AppState.SaveSites(); ReplaceCurrent(url, ie: false); });
+            Add(_ie, "Stop using IE mode for this site", () => { AppState.Sites.SetIeMode(url, false); AppState.SaveSites(); Diag.Log("settings", "IE mode forgotten for " + SiteRules.KeyFor(url)); ReplaceCurrent(url, ie: false); });
         }
         _ie.DropDownItems.Add(new ToolStripSeparator());
         foreach (var kv in AppState.Sites.All.Where(k => k.Value.IeMode))
@@ -554,6 +581,7 @@ sealed class MainForm : Form
     void ReplaceTab(TabPage old, string url, bool ie)
     {
         int idx = _tabs.TabPages.IndexOf(old);
+        Diag.Log("tabs", "switched tab to " + (ie ? "IE mode " : "normal mode ") + url);
         OpenTab(url, forceIe: ie, at: idx);
         _tabs.TabPages.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose();
         FitTabs();
@@ -583,10 +611,11 @@ sealed class MainForm : Form
     void ShowTabMenu(TabPage tp, Point screen)
     {
         if (tp.Tag is not IBrowserTab t) return;
+        Diag.Log("menus", "tab right-click menu opened");
         var m = new ContextMenuStrip();
         void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => BeginInvoke(a); m.Items.Add(i); }
         A("Reload", () => t.Reload());
-        A("Duplicate", () => OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _tabs.TabPages.IndexOf(tp) + 1), t.Url.StartsWith("http"));
+        A("Duplicate", () => { Diag.Log("tabs", "duplicated tab " + DiagUrl(t.Url, t.IsPrivate)); OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _tabs.TabPages.IndexOf(tp) + 1); }, t.Url.StartsWith("http"));
         A("Hide tab (keeps running)", () => HideTab(tp));
         if (t.IsIeMode) A("Switch to normal mode", () => SwitchEngine(tp, false));
         else if (t.IsPrivate || _isPrivateWindow) A("Switch to IE mode (not in private tabs)", () => { }, false);
@@ -609,6 +638,7 @@ sealed class MainForm : Form
         _tabs.TabPages.Remove(tp);
         _hiddenHost.Controls.Add(t.View);
         _hidden.Add(tp);
+        Diag.Log("tabs", "hid tab (keeps running) " + DiagUrl(t.Url, t.IsPrivate) + "; hidden now " + _hidden.Count);
         UpdateHiddenButton(); FitTabs();
     }
 
@@ -618,6 +648,7 @@ sealed class MainForm : Form
         tp.Controls.Add(t.View);
         _tabs.TabPages.Insert(_tabs.TabCount - 1, tp);
         _tabs.SelectedTab = tp;
+        Diag.Log("tabs", "showed hidden tab " + DiagUrl(t.Url, t.IsPrivate) + "; hidden now " + _hidden.Count);
         SetLabel(tp); UpdateHiddenButton(); FitTabs();
     }
 

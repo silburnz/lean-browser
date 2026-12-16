@@ -26,6 +26,7 @@ static class JobAlertService
         Tracker.NtfyBudget.Day = AppState.Settings.Get("ja.ntfyDay", "");
         Tracker.NtfyBudget.Count = AppState.Settings.GetInt("ja.ntfyCount", 0);
         _tray = new NotifyIcon { Icon = AppIcon.Small(), Text = "Lean Browser - Job Alert", Visible = true };
+        Diag.Log("jobalert", "started: tray icon shown, desktop notifications " + (Settings.DesktopNotifications ? "on" : "off") + ", ntfy phone alerts " + (Settings.NtfyEnabled ? "on" : "off"));
         _tray.BalloonTipClicked += (_, _) => AppState.Windows.FirstOrDefault()?.ShowJobAlerts();
         _tray.DoubleClick += (_, _) => AppState.Windows.FirstOrDefault()?.ShowJobAlerts();
         Timer.Tick += (_, _) => Handle(Tracker.Tick(DateTime.Now));
@@ -36,6 +37,7 @@ static class JobAlertService
     {
         Timer.Stop();
         if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+        Diag.Log("jobalert", "stopped: tray icon removed");
         Save();
     }
 
@@ -65,12 +67,21 @@ static class JobAlertService
             foreach (var o in items)
                 if (o is Dictionary<string, object> d)
                     list.Add(new Emergency(Str(d, "jobNumber"), Str(d, "targetDate"), Str(d, "address"), Str(d, "status")));
+        int before = Tracker.ActiveCount;
         Handle(Tracker.OnScan(tabId, table, list, DateTime.Now));
+        if (list.Count != _lastScanMatches || table != _lastTable)
+        {
+            _lastScanMatches = list.Count; _lastTable = table;
+            Diag.Log("jobalert", table ? "scan: " + list.Count + " emergency match(es), " + Tracker.ActiveCount + " active" : "scan: no orders table on the page", table ? DiagLevel.Info : DiagLevel.Warn);
+        }
+        _ = before;
     }
+
+    static int _lastScanMatches = -1; static bool _lastTable = true;
 
     public static void OnTabClosed(string tabId) => Handle(Tracker.OnTabClosed(tabId, DateTime.Now));
 
-    public static void MarkDone(string job) { Tracker.MarkDone(job); Save(); BroadcastState(); Changed?.Invoke(null, EventArgs.Empty); }
+    public static void MarkDone(string job) { Diag.Log("jobalert", "job marked done"); Tracker.MarkDone(job); Save(); BroadcastState(); Changed?.Invoke(null, EventArgs.Empty); }
     public static void UndoDone(string job) { Tracker.UndoDone(job); Save(); BroadcastState(); Changed?.Invoke(null, EventArgs.Empty); }
 
     /// <summary>Pushes done-list / filter changes to every page (as chrome.storage.onChanged in the extension).</summary>
@@ -86,11 +97,13 @@ static class JobAlertService
 
     static void Handle(JobAlertActions a)
     {
-        if (a.Beep) Beep.Play(Settings.Volume);
+        if (a.NewEmergencies.Count > 0) Diag.Log("jobalert", "alert: " + a.NewEmergencies.Count + " new emergency job(s)" + (Tracker.IsQuiet(DateTime.Now) ? " (quiet hours: no sound/notification)" : ""), DiagLevel.Warn);
+        if (a.Beep) { Beep.Play(Settings.Volume); Diag.Log("jobalert", "alert sound played"); }
         if (a.NewEmergencies.Count > 0 && Settings.DesktopNotifications && !Tracker.IsQuiet(DateTime.Now) && _tray != null)
         {
             var e = a.NewEmergencies[0];
             var more = a.NewEmergencies.Count > 1 ? $" (+{a.NewEmergencies.Count - 1} more)" : "";
+            Diag.Log("jobalert", "tray notification shown");
             _tray.ShowBalloonTip(15000, "Emergency job: " + e.JobNumber + more, ("Target: " + e.TargetDate + "\n" + e.Address).Trim(), ToolTipIcon.Warning);
         }
         foreach (var (job, kind) in a.NtfySends) _ = SendNtfy(job, kind);
@@ -114,8 +127,9 @@ static class JobAlertService
             req.Headers.TryAddWithoutValidation("Tags", tags);
             using var res = await AppState.Http.SendAsync(req).ConfigureAwait(true);
             LastNtfyError = res.IsSuccessStatusCode ? "" : "ntfy answered " + (int)res.StatusCode;
+            Diag.Log("jobalert", "ntfy " + kind + " " + (res.IsSuccessStatusCode ? "sent" : "failed: HTTP " + (int)res.StatusCode), res.IsSuccessStatusCode ? DiagLevel.Ok : DiagLevel.Error);
         }
-        catch (Exception ex) { LastNtfyError = "ntfy failed: " + ex.Message; }
+        catch (Exception ex) { LastNtfyError = "ntfy failed: " + ex.Message; Diag.Log("jobalert", "ntfy " + kind + " failed: " + ex.Message, DiagLevel.Error); }
         Changed?.Invoke(null, EventArgs.Empty);
         return LastNtfyError.Length == 0 ? "Sent." : LastNtfyError;
     }
