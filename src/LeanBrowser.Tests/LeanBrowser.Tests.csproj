@@ -11,6 +11,8 @@
     <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" />
     <!-- The real page-script builder and the same embedded files, so the JS tests run the exact bundle the browser injects. -->
     <Compile Include="../LeanBrowser.App/Inject.cs" Link="Inject.cs" />
+    <!-- P/Invoke layer for lbadblock.dll; on Linux the test copies the native build of the same crate next to the test exe. -->
+    <Compile Include="../LeanBrowser.App/AdblockRust.cs" Link="AdblockRust.cs" />
     <EmbeddedResource Include="../LeanBrowser.App/inject/**/*.js;../LeanBrowser.App/inject/**/*.css" Link="inject/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

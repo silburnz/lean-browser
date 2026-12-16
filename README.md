@@ -1,9 +1,9 @@
-# Lean Browser 0.2.0
+# Lean Browser 0.3.0
 
 StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
 
 - tabs, bookmarks and private windows
-- a per-site ad and tracker Shield
+- a per-site ad and tracker Shield using Brave's adblock-rust engine, with scriptlets (blocks YouTube video ads)
 - the Auto Refresh, Job Alert and Total Filters features built in
 - an IE-mode tab for the Hikvision CCTV plugin
 - a whole-PC VPN profile switcher
@@ -13,13 +13,14 @@ It contains no Microsoft or Google telemetry code paths: there is no crash repor
 **Keep this repo local.** It contains Totalmobile-related code: never push it, and commit by explicit path only.
 
 ## Run (Windows 10)
-1. Unzip `LeanBrowser-0.2.0.zip` anywhere, for example `C:\Apps\LeanBrowser`. Keep every file together.
+1. Put all the parts `LeanBrowser-0.3.0.7z.001`–`.005` in one folder and open `.001` with 7-Zip, which joins them. Extract anywhere, for example `C:\Apps\LeanBrowser`, and keep every file together.
+   - **Updating from 0.2.0:** extract `LeanBrowser-0.3.0-update.7z` over your 0.2.0 folder and say yes to overwriting. It holds the 4 changed or new files: `LeanBrowser.exe`, `LeanBrowser.Core.dll`, `lbadblock.dll` and `adblock-resources.json`.
 2. Run `LeanBrowser.exe`.
    - It needs .NET Framework 4.8, which Windows 10 already has from version 1903 onwards.
    - The Visual C++ runtime DLLs it needs are included in the folder.
 3. Your data lives in `%LOCALAPPDATA%\LeanBrowser`: settings, bookmarks, history, the CEF profile and the filter-list cache. Use Menu > Open data folder to get there.
 
-The unzipped size is about 300 MB. Most of that is Chromium itself: libcef.dll is 259 MB.
+The unzipped size is about 310 MB. Most of that is Chromium itself: libcef.dll is 259 MB.
 
 **Updates:** there are no automatic security updates. To update, rebuild with a newer CefSharp package.
 
@@ -28,9 +29,12 @@ The unzipped size is about 300 MB. Most of that is Chromium itself: libcef.dll i
 - VP8/VP9/AV1 with Opus/Vorbis plays, and that includes YouTube.
 
 ## Build (on the Linux box)
-    ./build.sh                     # unit tests + Release build
-    # output: src/LeanBrowser.App/bin/Release/net48/win-x86/
-    node tests/bundle-e2e.mjs <bundle.js>   # JS end-to-end tests in headless Chromium (see tests/)
+    ./build.sh      # adblock-rust DLL (i686-pc-windows-gnu) + Linux test build, resources, unit tests, app, release + 7z parts + update archive
+    # output: src/LeanBrowser.App/bin/Release/net48/win-x86/ and release/
+    node tests/bundle-e2e.mjs <bundle.js>                          # Totalmobile features in headless Chrome
+    node tests/adblock-e2e.mjs <lbadblock-cli> <lists> <resources> # Brave-engine fixtures (YouTube + generic)
+    node tests/youtube-verify.mjs <lbadblock-cli> <lists> <resources> <watch url> [--off]  # live YouTube, with/without blocker
+Needs rustup (target i686-pc-windows-gnu), gcc-mingw-w64-i686, p7zip-full, node and the .NET SDK. `native/lbadblock` is the Rust wrapper; `native/gen-resources.mjs` builds the scriptlet resources from uBlock Origin + brave/adblock-resources.
 
 ## Features
 ### Toolbar and tabs
@@ -90,15 +94,34 @@ The unzipped size is about 300 MB. Most of that is Chromium itself: libcef.dll i
 - The Filters button lists the built-in presets, starting with Responsive Electrical Work and MVHR Servicing, plus your own saved presets.
 - Picking one fills in Totalmobile's Filter dialog and presses its Apply button. It never presses anything else.
 
-### Ad and tracker blocking (Shield)
-- **Engine:** Lean Browser's own engine, written in C#, reading uBlock Origin/Adblock Plus list syntax.
-- **Lists:** EasyList, EasyPrivacy, five uBlock Origin lists (filters, privacy, badware, quick-fixes, unbreak), Peter Lowe's list and URLhaus.
-  - They download once every 24 h. Use Shield > Update filter lists now to update straight away.
-  - About 345,000 network rules and 27,000 cosmetic rules load in 1 to 2 s.
-- **Supported syntax:** `||host^`, anchors, wildcards, regex rules, `@@` exceptions, `$important`, `$third-party`, `$domain=`, resource types, `$document` allowlists, and element hiding (`##`, `#@#`, `$generichide`).
-- **Not supported:** scriptlets (`##+js`), procedural cosmetic filters, `$removeparam` and `$csp`. Rules that use them are skipped.
-  - This makes the Shield weaker than uBlock Origin or Brave on sites that fight blockers, such as YouTube video ads.
-- **Shield off:** turning the Shield off for a site allowlists that site completely.
+### Ad and tracker blocking (Shield), new in 0.3.0
+- **Engine:** Brave's own blocking engine, **adblock-rust 0.13.7**, built as a 32-bit Windows DLL (`lbadblock.dll`) with a small C wrapper.
+  - The C# engine from 0.2.0 is kept only as a fallback in case the DLL won't load. The Shield menu then says "FALLBACK engine".
+- **Lists:** Brave's default list set, taken from Brave's own list catalog (Dec 2026). The Android- and iOS-only lists are left out.
+  - **Brave Default Adblock Filters:**
+    - uBlock Origin filters, plus its yearly 2020–2026 lists, general, badware, resource-abuse, unbreak, quick-fixes and link-shorteners
+    - EasyList
+    - URLhaus
+    - Brave unbreak, specific, social and sugarcoat
+  - **Brave Default Privacy Filters:** EasyPrivacy and uBO privacy.
+  - **Brave First Party Filters.**
+  - **Peter Lowe's list.**
+  - That's 26 lists and about 180,000 rules. They refresh every 24 h; use Shield > Update filter lists now to refresh straight away.
+  - The built engine is cached in `%LOCALAPPDATA%\LeanBrowser\lists\brave-engine.dat` (about 9 MB), so later starts don't have to re-read the lists.
+- **Scriptlets:** `adblock-resources.json` ships next to the exe.
+  - It holds uBlock Origin's scriptlets and redirect resources (154 scriptlets and 51 redirects) plus Brave's own 54 resources.
+  - So rules like `##+js(json-prune …)`, `set-constant`, `trusted-replace-xhr-response` and `adjust-setTimeout` run as in Brave and uBO.
+  - All lists get Brave's default-list trust level, so uBO's `trusted-*` scriptlets work.
+- **How it works in each tab:**
+  - **Network:** every request is checked. Blocked requests are cancelled, and `$redirect` rules serve the neutered stub instead (for example the gpt.js stub, so pages that call googletag don't break). `$removeparam` strips tracking parameters.
+  - **Document start:** before a page's own scripts run, the scriptlets for that site are injected through Chromium's DevTools "run on every new document" hook. This is what strips YouTube's pre-roll and mid-roll ad schedule (`adPlacements`, `playerAds`) out of the player data, both in the page and in the in-page `/youtubei/v1/player` fetch/XHR responses.
+  - **Cosmetic filtering:** site rules plus generic class/id rules are looked up as elements appear, the same way Brave does it. Procedural rules (`:has-text`, `:upward`, `:matches-css`, `:remove()` and so on) are also applied. Nothing flashes or animates.
+  - **Cross-site iframes:** the document-start hook doesn't reach them, so they get the same script slightly later, as each frame's JavaScript context is created.
+- **Shield off** for a site removes that tab's scripts, then reloads the page with no network or cosmetic blocking. **Private tabs** are blocked the same way. **The IE tab** never gets any of this.
+- **Limits:**
+  - YouTube changes how it delivers ads often, and the uBO/Brave lists usually catch up within hours to days. Lists refresh every 24 h, but `adblock-resources.json` (the scriptlet code) only updates when the app is rebuilt.
+  - Brave itself sometimes lags uBO on YouTube.
+  - Feed and search ads weren't served to the test machine at all, so they're tested only against fixture pages.
 
 ### IE mode for the Hikvision CCTV viewer
 The IE tab is deliberately bare: an x86 MSHTML WebBrowser control in IE11 mode (FEATURE_BROWSER_EMULATION = 11001 for LeanBrowser.exe, in HKCU). None of the normal-tab features run in it: no ad blocking, Auto Refresh, Job Alert, Filters, private mode or search.
@@ -145,7 +168,10 @@ VPN > Manage VPN profiles... lets you save profiles, for example "Nord UK" or "M
 None of the providers publishes user numbers, so this "top 10" is the usual consumer list rather than a measured ranking.
 
 ## What has not been tested
-- **Nothing has run on real Windows yet.** This box is Linux. The app compiles as x86 .NET Framework 4.8 against CefSharp 158, and the shipped DLLs were checked, but the WinForms layout, start-up and CEF itself haven't been exercised.
+- **0.3.0 has not run on real Windows.** 0.2.0 ran on Neil's PC; that's how the YouTube ads were found. The new parts haven't run inside the real app on Windows: loading lbadblock.dll from LeanBrowser.exe, the DevTools document-start hook in CefSharp, and the generic-hiding messages. What was tested on the box:
+  - the same 32-bit lbadblock.dll under Wine (32-bit), covering every export, cache save/load and a speed check
+  - the C# P/Invoke layer against the Linux build of the same Rust code
+  - the full blocking path (same Rust wrapper, lists, resources and injected script) in headless Google Chrome on live YouTube and on fixture pages
 - **Totalmobile:** never tested on the live site. Auto Refresh, Job Alert and Total Filters were tested in headless Chromium against the extensions' mock pages, through the same injected bundle the app uses.
 - **Hikvision:** the IE tab, Trusted Sites/ActiveX setup and Edge fallback have not touched a real NVR or the WebComponents plugin.
 - **Network traffic:** "zero background traffic" is configured (flags and preferences) but hasn't been checked with a packet capture on Windows.

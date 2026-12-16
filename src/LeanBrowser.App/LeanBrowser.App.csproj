@@ -15,7 +15,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Product>Lean Browser</Product>
     <Company>StandingInRed Studios</Company>
     <Description>Lean Browser - small Windows browser on embedded Chromium (CEF)</Description>
@@ -35,5 +35,6 @@
     <EmbeddedResource Include="inject/**/*.js;inject/**/*.css" />
     <!-- App-local Visual C++ runtime (x86) needed by CefSharp's C++/CLI layer, from Microsoft's vc_redist.x86.exe (redistributable). -->
     <None Include="native/*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+    <None Include="adblock/adblock-resources.json" CopyToOutputDirectory="PreserveNewest" Link="adblock-resources.json" />
   </ItemGroup>
 </Project>

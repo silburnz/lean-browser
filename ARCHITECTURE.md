@@ -1,8 +1,8 @@
-# Lean Browser: architecture (0.2.0)
+# Lean Browser: architecture (0.3.0)
 
 StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
 
-## 1. Engine: CEF via CefSharp, x86
+## 1. Engine: CEF via CefSharp, x86 (unchanged in 0.3.0)
 - **Decision:** embedded Chromium via CefSharp.WinForms 158.0.70 and chromiumembeddedframework.runtime.win-x86 158.0.7. WebView2 was dropped.
 - **Why:** Neil wants no Microsoft diagnostics at all.
   - The WebView2 runtime is part of Edge and has its own diagnostic data paths that can't be verified to send nothing.
@@ -41,17 +41,36 @@ StandingInRed Studios. Local repo only; never push (Totalmobile-related code).
 - **src/LeanBrowser.Tests:** a console test runner. `--dump-bundle` writes the exact injected bundle.
 - **tests/bundle-e2e.mjs:** runs that bundle in headless Chromium against the extensions' mock pages.
 
-## 3. Ad and tracker blocking
-- **Engine:** our own engine in C# (FilterEngine.cs), reading uBO/ABP syntax.
-  - **Network rules:**
-    - Plain `||host^` rules, the bulk of every list, go into hash sets.
-    - Other rules are bucketed by their rarest token.
-    - The rest (about 900) are checked linearly, after a quick literal check.
-  - **Cosmetic rules:** CSS injected per frame.
-  - **Measured with the real lists:** about 345k network rules load in 1 to 2 s, using about 130 to 190 MB of managed heap (64-bit test). Each request check takes about 50 µs; the any-list rules dominate that.
-- **Not supported:** scriptlets, procedural filters, `$removeparam` and `$csp`.
-- **adblock-rust wasn't used:** the box's rustc has no i686-pc-windows std and rustup isn't installed. Building a 32-bit Windows DLL needs that toolchain. It's a possible later upgrade for scriptlet support.
-- **Hookup:** `IResourceRequestHandler.OnBeforeResourceLoad` returns Cancel for blocked requests. The per-site Shield setting lives in SiteRules.
+## 3. Ad and tracker blocking (0.3.0: Brave's adblock-rust)
+- **native/lbadblock:** a Rust cdylib around adblock-rust 0.13.7, with the css-validation feature on so procedural filters come out as JSON.
+  - It exports a C ABI (cdecl, UTF-8): lb_engine_new / deserialize / serialize, use_resources, should_block (0 allow, 1 block, 2 redirect, 3 rewritten), check (JSON), cosmetic (UrlSpecificResources JSON), hidden_selectors, and the free functions.
+  - It's built with i686-pc-windows-gnu (mingw-w64) into a 4.8 MB DLL. Its only imports are Windows system DLLs, so there's no libgcc or winpthread to ship.
+  - **Test harness:** the same crate also builds lbadblock-cli, which speaks JSON lines. The Linux browser tests use it, so they exercise the same wrapper code as the DLL.
+- **native/gen-resources.mjs:** builds adblock-rust Resource JSON from uBlock Origin's builtinScriptlets and redirect-resources plus brave/adblock-resources. It's the same approach as Brave's packager:
+  - Scriptlet content is the function source; .fn helpers become fn/javascript dependencies.
+  - requiresTrust maps to permission bit 1.
+  - All lists are parsed with permission 1, Brave's default-list trust level.
+- **AdblockRust.cs:** P/Invoke wrapper. Every call takes a lock, because the engine is not thread-safe.
+- **AdBlock.cs:**
+  - Downloads Brave's default list set (26 URLs) every 24 h.
+  - Builds the engine, or loads it from brave-engine.dat. The cache is stamped with the DLL version and the list file times.
+  - Loads adblock-resources.json.
+  - Falls back to the 0.2 C# FilterEngine only on DllNotFound, BadImageFormat or EntryPointNotFound.
+- **CefTab:**
+  - **Network:** OnBeforeResourceLoad cancels blocked requests. For redirect rules it keeps the data: body and serves it from GetResourceHandler. $removeparam rewrites request.Url.
+  - **Document start:** in OnBeforeBrowse (before the request goes out) the tab registers the host's script with DevTools Page.addScriptToEvaluateOnNewDocument. The script is inject/adblock.js with the host guard, the config and the engine's injected_script.
+  - **Fallback injection:** OnContextCreated injects the same script into frames the hook missed. The script guards itself with window.__lbAb, so it never runs twice.
+  - **Generic class/id hiding:** a MutationObserver posts batches of new classes/ids through CefSharp.PostMessage, and the host answers with selectors via __lbAbAdd.
+  - **Reset:** Shield toggles and engine rebuilds remove the registered scripts.
+- **inject/adblock.js:**
+  - Scriptlets run first.
+  - Hide rules go into a constructable stylesheet, one insertRule per selector, so one bad selector can't void the rest.
+  - A procedural runner handles has-text, matches-css(-before/-after), matches-attr, matches-path, min-text-length, upward and xpath, with the hide, remove, style, remove-attr and remove-class actions.
+- **Tests:**
+  - native/dlltest (C, run under Wine 32-bit)
+  - the P/Invoke section of the unit tests
+  - tests/adblock-e2e.mjs (fixtures on real hostnames)
+  - tests/youtube-verify.mjs (live YouTube, with and without the blocker)
 
 ## 4. IE tab (Hikvision)
 - **Control:** WinForms `WebBrowser` (MSHTML), in-process and x86.

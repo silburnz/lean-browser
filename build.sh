@@ -1,14 +1,44 @@
 #!/usr/bin/env bash
-# Unit tests, Release build, then release/LeanBrowser-<ver>/ + zip (no pdb/xml, en-GB/en-US locales only).
+# Full build: lbadblock (Brave adblock-rust) for Linux tests + 32-bit Windows, scriptlet resources, unit tests, app,
+# then release/LeanBrowser-<ver>/ (no pdb/xml, en-GB/en-US locales only) + 7z split into <25 MB parts + update archive.
+# Needs: rustup with target i686-pc-windows-gnu, gcc-mingw-w64-i686, p7zip-full, node, dotnet.
 set -euo pipefail
 cd "$(dirname "$0")"
-VER=0.2.0
-( cd src/LeanBrowser.Tests && dotnet run -c Release -f net10.0 )
-( cd src/LeanBrowser.App && dotnet build -c Release )
+VER=0.3.0
+PREV=0.2.0
+export PATH="$HOME/.cargo/bin:$PATH"
+WORK=/workspace/lean-browser-work/res
+
+# 1. Brave's adblock-rust wrapper
+( cd native/lbadblock && cargo build --release && cargo build --release --target i686-pc-windows-gnu --lib )
+cp native/lbadblock/target/i686-pc-windows-gnu/release/lbadblock.dll src/LeanBrowser.App/native/lbadblock.dll
+
+# 2. Scriptlet + redirect resources (uBlock Origin + Brave), adblock-rust Resource JSON
+mkdir -p "$WORK"
+[ -d "$WORK/uBlock" ] || git clone -q --depth 1 https://github.com/gorhill/uBlock.git "$WORK/uBlock"
+[ -d "$WORK/adblock-resources" ] || git clone -q --depth 1 https://github.com/brave/adblock-resources.git "$WORK/adblock-resources"
+mkdir -p src/LeanBrowser.App/adblock
+node native/gen-resources.mjs "$WORK/uBlock" "$WORK/adblock-resources" src/LeanBrowser.App/adblock/adblock-resources.json
+
+# 3. Unit tests (the Linux build of the same crate stands in for lbadblock.dll), then the app
+( cd src/LeanBrowser.Tests && dotnet build -c Release -f net10.0 -v q -nologo \
+  && cp ../../native/lbadblock/target/release/liblbadblock.so bin/Release/net10.0/lbadblock.dll \
+  && dotnet bin/Release/net10.0/LeanBrowser.Tests.dll | tail -3 )
+( cd src/LeanBrowser.App && dotnet build -c Release -v q -nologo )
+
+# 4. Package
 S=src/LeanBrowser.App/bin/Release/net48/win-x86
 R=release/LeanBrowser-$VER
-rm -rf release && mkdir -p "$R/locales"
+rm -rf "$R" release/split/LeanBrowser-$VER.7z.* release/LeanBrowser-$VER-update*   # only this version's own outputs; older releases are left alone
+mkdir -p "$R/locales" release/split
 ( cd "$S" && find . -type f ! -name '*.pdb' ! -name '*.xml' ! -path './locales/*' -print0 | xargs -0 -I{} cp --parents {} "$OLDPWD/$R/" )
 cp "$S/locales/en-GB.pak" "$S/locales/en-US.pak" "$R/locales/"
-( cd release && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[1])" "LeanBrowser-$VER" )
-du -sh "$R" release/*.zip
+( cd release && 7z a -t7z -mx=9 -v23m "split/LeanBrowser-$VER.7z" "LeanBrowser-$VER" > /dev/null )
+
+# 5. Update archive: only files that differ from the previous release folder (drop over LeanBrowser-$PREV)
+if [ -d "release/LeanBrowser-$PREV" ]; then
+  CHANGED=$(cd "$R" && find . -type f | while read -r f; do cmp -s "$f" "../LeanBrowser-$PREV/$f" || echo "$f"; done)
+  echo "$CHANGED" | sed 's#^\./##' > "release/LeanBrowser-$VER-update-files.txt"
+  ( cd "$R" && echo "$CHANGED" | xargs 7z a -t7z -mx=9 "../LeanBrowser-$VER-update.7z" > /dev/null )
+fi
+du -sh "$R"; ls -la release/split release/*.7z 2>/dev/null || true

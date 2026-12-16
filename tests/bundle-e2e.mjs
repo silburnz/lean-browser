@@ -35,7 +35,7 @@ window.CefSharp = { PostMessage: function (json) {
   setTimeout(function () { window.__lb && window.__lb.reply(m.id, reply); }, 0);
 } };`;
 
-const browser = await chromium.launch({ headless: true, executablePath: process.env.HOME + '/.cache/ms-playwright/chromium-1148/chrome-linux/chrome' });
+const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
 async function newPage() {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();

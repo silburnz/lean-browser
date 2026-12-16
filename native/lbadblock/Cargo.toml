@@ -1,0 +1,24 @@
+[package]
+name = "lbadblock"
+version = "0.3.0"
+edition = "2021"
+description = "Lean Browser C ABI wrapper around Brave's adblock-rust (StandingInRed Studios)"
+license = "MPL-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lbadblock-cli"
+path = "src/cli.rs"
+
+[dependencies]
+adblock = { version = "0.13.7", features = ["css-validation"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

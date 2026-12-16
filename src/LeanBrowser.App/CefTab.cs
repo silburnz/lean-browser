@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using CefSharp;
+using CefSharp.DevTools;
 using CefSharp.Handler;
 using CefSharp.WinForms;
 using LeanBrowser.Core;
@@ -30,6 +32,10 @@ sealed class CefTab : IBrowserTab
     volatile string _url;
     string _title = "";
     public int BlockedCount;
+    // Hosts whose document-start ad-block script is registered in this tab (host -> DevTools script id, "" while pending).
+    readonly ConcurrentDictionary<string, string> _abScripts = new(StringComparer.OrdinalIgnoreCase);
+    DevToolsClient? _devTools;
+    internal readonly ConcurrentDictionary<ulong, string> Redirects = new();
     public readonly AutoRefreshController AutoRefresh;
     public string LastBookApptDiag = "";
     public string LastFiltersChanged = "";
@@ -80,10 +86,44 @@ sealed class CefTab : IBrowserTab
     {
         AutoRefresh.Stop();
         JobAlertService.OnTabClosed(Id);
+        try { _devTools?.Dispose(); } catch { }
         _web.Dispose();
         if (IsPrivate) PrivateSession.Release();
     }
     public MainForm Owner => _owner;
+
+    /// <summary>Registers the ad-block scriptlets/cosmetics for this URL's host with DevTools Page.addScriptToEvaluateOnNewDocument,
+    /// so they run at document start, before the site's own scripts. Called from OnBeforeBrowse, i.e. before the request goes out.</summary>
+    internal void EnsureAdScript(IBrowser browser, string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https")) return;
+        if (_abScripts.ContainsKey(u.Host)) return;
+        var js = AdBlock.PageScript(url);
+        if (js == null) return;
+        if (_abScripts.Count >= 40) _ = ResetAdScriptsAsync();
+        if (!_abScripts.TryAdd(u.Host, "")) return;
+        _ = RegisterAsync(browser, u.Host, js);
+    }
+
+    async Task RegisterAsync(IBrowser browser, string host, string js)
+    {
+        try
+        {
+            _devTools ??= browser.GetDevToolsClient();
+            var r = await _devTools.Page.AddScriptToEvaluateOnNewDocumentAsync(js).ConfigureAwait(false);
+            _abScripts[host] = r.Identifier;
+        }
+        catch { _abScripts.TryRemove(host, out _); /* OnContextCreated still injects, just later */ }
+    }
+
+    /// <summary>Removes every registered ad-block script (Shield turned off, engine rebuilt, or too many hosts).</summary>
+    internal async Task ResetAdScriptsAsync()
+    {
+        var ids = _abScripts.ToArray(); _abScripts.Clear();
+        if (_devTools == null) return;
+        foreach (var kv in ids)
+            if (kv.Value.Length > 0) { try { await _devTools.Page.RemoveScriptToEvaluateOnNewDocumentAsync(kv.Value).ConfigureAwait(false); } catch { } }
+    }
 
     /// <summary>Runs a script in every frame (fire and forget).</summary>
     public void RunInAllFrames(string js)
@@ -122,6 +162,19 @@ sealed class CefTab : IBrowserTab
         var m = Json.Obj(raw);
         if (m == null || !m.TryGetValue("kind", out var kind)) return;
         var frame = e.Frame;
+        if ((string)kind == "ab-hidden")
+        {
+            // generic class/id hiding (Brave's approach): answer straight from this thread, no UI work involved
+            try
+            {
+                var url = frame.Url ?? "";
+                if (!AppState.Sites.IsBlockingEnabled(frame.IsMain ? url : _url)) return;
+                var sels = AdBlock.HiddenSelectors(url, m.TryGetValue("classes", out var c) ? c : new object[0], m.TryGetValue("ids", out var i2) ? i2 : new object[0]);
+                if (sels.Length > 2 && frame.IsValid) frame.ExecuteJavaScriptAsync("window.__lbAbAdd && window.__lbAbAdd(" + sels + ");");
+            }
+            catch { }
+            return;
+        }
         if ((string)kind == "msg" && m.TryGetValue("msg", out var mo) && mo is Dictionary<string, object> msg)
         {
             var id = m.TryGetValue("id", out var i) ? Convert.ToInt32(i) : 0;
@@ -188,6 +241,9 @@ sealed class TabRequestHandler : RequestHandler
     protected override bool OnBeforeBrowse(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, bool userGesture, bool isRedirect)
     {
         if (frame.IsMain) Interlocked.Exchange(ref _tab.BlockedCount, 0);
+        var page = frame.IsMain ? request.Url : _tab.Url;
+        if (AppState.Sites.IsBlockingEnabled(page)) _tab.EnsureAdScript(browser, request.Url);
+        else if (frame.IsMain) _ = _tab.ResetAdScriptsAsync();
         return false;
     }
 }
@@ -199,31 +255,34 @@ sealed class TabResourceHandler : ResourceRequestHandler
 
     protected override CefReturnValue OnBeforeResourceLoad(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, IRequestCallback callback)
     {
-        var kind = Map(request.ResourceType);
-        if (kind == RequestKind.Document) return CefReturnValue.Continue;
+        if (request.ResourceType == ResourceType.MainFrame) return CefReturnValue.Continue;
+        var url = request.Url;
+        if (!(url.StartsWith("http://") || url.StartsWith("https://") || url.StartsWith("ws://") || url.StartsWith("wss://"))) return CefReturnValue.Continue;
         var page = _tab.Url;
         if (!AppState.Sites.IsBlockingEnabled(page)) return CefReturnValue.Continue;
-        if (AdBlock.Engine.ShouldBlock(request.Url, page, kind))
+        var v = AdBlock.Check(url, page, request.ResourceType);
+        if (v.Block)
         {
             Interlocked.Increment(ref _tab.BlockedCount);
+            // $redirect / redirect-rule: serve the neutered resource (e.g. noop.js, google-ima.js) instead of failing the request
+            if (v.RedirectDataUrl != null) { _tab.Redirects[request.Identifier] = v.RedirectDataUrl; return CefReturnValue.Continue; }
             return CefReturnValue.Cancel;
         }
+        if (v.RewrittenUrl != null && v.RewrittenUrl != url) request.Url = v.RewrittenUrl; // $removeparam
         return CefReturnValue.Continue;
     }
 
-    static RequestKind Map(ResourceType t) => t switch
+    protected override IResourceHandler? GetResourceHandler(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request)
     {
-        ResourceType.MainFrame => RequestKind.Document,
-        ResourceType.SubFrame => RequestKind.Subdocument,
-        ResourceType.Script or ResourceType.Worker or ResourceType.SharedWorker or ResourceType.ServiceWorker => RequestKind.Script,
-        ResourceType.Stylesheet => RequestKind.Stylesheet,
-        ResourceType.Image or ResourceType.Favicon => RequestKind.Image,
-        ResourceType.Media => RequestKind.Media,
-        ResourceType.FontResource => RequestKind.Font,
-        ResourceType.Xhr => RequestKind.Xhr,
-        ResourceType.Ping or ResourceType.CspReport => RequestKind.Ping,
-        _ => RequestKind.Other,
-    };
+        if (!_tab.Redirects.TryRemove(request.Identifier, out var data)) return null;
+        var comma = data.IndexOf(',');
+        if (!data.StartsWith("data:") || comma < 0) return null;
+        var meta = data.Substring(5, comma - 5);
+        var b64 = meta.EndsWith(";base64");
+        var mime = b64 ? meta.Substring(0, meta.Length - 7) : meta;
+        var body = b64 ? Convert.FromBase64String(data.Substring(comma + 1)) : System.Text.Encoding.UTF8.GetBytes(Uri.UnescapeDataString(data.Substring(comma + 1)));
+        return ResourceHandler.FromByteArray(body, string.IsNullOrEmpty(mime) ? "text/plain" : mime);
+    }
 }
 
 sealed class TabLifeSpanHandler : LifeSpanHandler
@@ -260,8 +319,10 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
         var page = frame.IsMain ? url : _tab.Url;
         if (AppState.Sites.IsBlockingEnabled(page))
         {
-            var css = AdBlock.Engine.CosmeticCss(url, includeGeneric: frame.IsMain);
-            if (css.Length > 0) frame.ExecuteJavaScriptAsync(Inject.CosmeticScript(css));
+            // Normally already running from the document-start registration (it guards itself with window.__lbAb).
+            // This covers frames the early hook doesn't reach, e.g. cross-site iframes in their own process.
+            var js = AdBlock.PageScript(url);
+            if (js != null) frame.ExecuteJavaScriptAsync(js);
         }
     }
 

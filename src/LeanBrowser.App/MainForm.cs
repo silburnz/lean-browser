@@ -92,7 +92,16 @@ sealed class MainForm : Form
     }
 
     void OnBookmarksChanged(object? s, EventArgs e) { if (!IsDisposed) BeginInvoke(new Action(() => { BuildBookmarksMenu(); UpdateChrome(); RefreshAutocomplete(); })); }
-    void OnAdblockUpdated(object? s, EventArgs e) { if (!IsDisposed) BeginInvoke(new Action(UpdateChrome)); }
+    void OnAdblockUpdated(object? s, EventArgs e)
+    {
+        if (IsDisposed) return;
+        BeginInvoke(new Action(() =>
+        {
+            // new engine: forget scripts built from the old one; they're re-registered on each tab's next navigation
+            foreach (var tp in _tabs.TabPages.Cast<TabPage>()) if (tp.Tag is CefTab ct) _ = ct.ResetAdScriptsAsync();
+            UpdateChrome();
+        }));
+    }
     void OnAlertsChanged(object? s, EventArgs e)
     {
         if (IsDisposed) return;
@@ -306,7 +315,7 @@ sealed class MainForm : Form
         tm.Click += (_, _) => { AppState.TotalmobileFeatures = !AppState.TotalmobileFeatures; BuildMainMenu(); MessageBox.Show(this, "Takes effect on the next page load.", "Lean Browser"); };
         _menu.DropDownItems.Add(tm);
         Add(_menu, "Open data folder", () => System.Diagnostics.Process.Start("explorer.exe", AppPaths.Root));
-        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.2.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.", "About"));
+        Add(_menu, "About", () => MessageBox.Show(this, "Lean Browser 0.3.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
     }
 
     static void Add(ToolStripDropDownItem m, string text, Action a) { var i = new ToolStripMenuItem(text); i.Click += (_, _) => a(); m.DropDownItems.Add(i); }
@@ -339,7 +348,9 @@ sealed class MainForm : Form
     void ToggleShield()
     {
         if (Current is not CefTab t) return;
-        AppState.Sites.ToggleBlocking(t.Url); AppState.SaveSites(); t.Reload(); UpdateChrome();
+        AppState.Sites.ToggleBlocking(t.Url); AppState.SaveSites(); UpdateChrome();
+        // drop the tab's document-start ad-block scripts first, so a page with the Shield off really loads without them
+        t.ResetAdScriptsAsync().ContinueWith(_ => t.UI(t.Reload));
     }
 
     void BuildShieldMenu()

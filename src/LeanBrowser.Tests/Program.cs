@@ -173,5 +173,36 @@ Console.WriteLine("VPN catalog (top 10 + configs)");
     Check(rt == pia, "profile save/load");
 }
 
+Console.WriteLine("Brave adblock-rust engine through the P/Invoke layer (lbadblock)");
+{
+    // Runs where a native build of native/lbadblock sits next to the test exe as lbadblock.dll (Linux: liblbadblock.so copied by build.sh).
+    string? ver = null;
+    try { ver = LeanBrowser.App.RustEngine.Version(); } catch (Exception ex) { Console.WriteLine("  skip (" + ex.GetType().Name + ")"); }
+    if (ver != null)
+    {
+        Check(ver.Contains("adblock-rust"), "version " + ver);
+        var e = LeanBrowser.App.RustEngine.FromLists(string.Join("\n", new[] {
+            "||ads.test^", "@@||ads.test/ok/*", "||tracker.test^$third-party", "example.com##.ad-box", "example.com##+js(set, window.lbProbe, 42)",
+            "example.com##div:has-text(Sponsored)", "##.generic-ad", "||cdn.test/ima3.js$script,redirect=google-ima.js", "||strip.test^$removeparam=utm_source", "émoji.test##.ünïcode" }));
+        var resJson = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "../../../../LeanBrowser.App/adblock/adblock-resources.json"));
+        Check(e.UseResources(resJson) > 200, "uBO + Brave resources load");
+        Check(e.ShouldBlock("https://ads.test/x.js", "https://example.com/", "script") == 1, "network block");
+        Check(e.ShouldBlock("https://ads.test/ok/x.js", "https://example.com/", "script") == 0, "@@ exception");
+        Check(e.ShouldBlock("https://tracker.test/p", "https://example.com/", "image") == 1 && e.ShouldBlock("https://tracker.test/p", "https://tracker.test/", "image") == 0, "$third-party");
+        Check(e.ShouldBlock("https://cdn.test/ima3.js", "https://example.com/", "script") == 2 && e.CheckJson("https://cdn.test/ima3.js", "https://example.com/", "script").Contains("data:application/javascript;base64,"), "redirect=google-ima.js body");
+        Check(e.ShouldBlock("https://strip.test/a?utm_source=x&id=1", "https://example.com/", "xmlhttprequest") == 3 && e.CheckJson("https://strip.test/a?utm_source=x&id=1", "https://example.com/", "xmlhttprequest").Contains("https://strip.test/a?id=1"), "$removeparam rewrite");
+        var c = e.CosmeticJson("https://www.example.com/page");
+        Check(c.Contains(".ad-box") && c.Contains("lbProbe") && c.Contains("has-text"), "cosmetic: hide selector + scriptlet + procedural filter");
+        Check(e.HiddenJson("[\"generic-ad\",\"x\"]", "[]", "[]").Contains(".generic-ad"), "generic class lookup");
+        Check(e.CosmeticJson("https://xn--moji-bpa.test/").Contains("ünïcode") || e.CosmeticJson("https://émoji.test/").Contains("ünïcode"), "UTF-8 round trip");
+        var ser = e.Serialize();
+        var e2 = LeanBrowser.App.RustEngine.FromSerialized(ser);
+        Check(e2 != null && e2.ShouldBlock("https://ads.test/x.js", "https://example.com/", "script") == 1, $"serialize/deserialize ({ser.Length:N0} bytes)");
+        Check(LeanBrowser.App.RustEngine.FromSerialized(new byte[] { 1, 2, 3 }) == null, "bad cache file rejected");
+        e.Dispose(); e2?.Dispose();
+        Check(e.ShouldBlock("https://ads.test/x.js", "https://example.com/", "script") == 0, "disposed engine is inert (no crash)");
+    }
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
