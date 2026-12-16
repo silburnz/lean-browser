@@ -53,6 +53,9 @@ static class Diag
     }
 
     /// <summary>Writes LeanBrowser-diagnostics-yyyyMMdd-HHmmss.zip to the Desktop. Returns the path.</summary>
+    /// <summary>Per-tab volume/mute lines for the diagnostics report and export (set by the windows).</summary>
+    public static Func<string>? TabAudioSummary;
+
     public static string Export()
     {
         var dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -85,6 +88,7 @@ static class Diag
         try { sb.Append("Chromium ").Append(CefSharp.Cef.ChromiumVersion).Append(", CEF ").Append(CefSharp.Cef.CefVersion).Append("\r\n"); } catch { }
         try { sb.Append("Ad blocking: ").Append(AdBlock.Status).Append("\r\n"); } catch { }
         sb.Append("OS ").Append(Environment.OSVersion.VersionString).Append(", CLR ").Append(Environment.Version).Append(", ").Append(Environment.Is64BitProcess ? 64 : 32).Append("-bit\r\n");
+        try { if (TabAudioSummary != null) sb.Append("Tab audio (per tab, this session):\r\n").Append(TabAudioSummary()).Append("\r\n"); } catch (Exception ex) { sb.Append("Tab audio: unavailable (").Append(ex.Message).Append(")\r\n"); }
         sb.Append("Exported ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append(" (local time)\r\n");
         return sb.ToString();
     }

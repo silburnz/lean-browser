@@ -134,6 +134,7 @@ sealed class MainForm : Form
         Controls.SetChildIndex(_pageArea, 0); Controls.SetChildIndex(_statusBar, 1); Controls.SetChildIndex(_bmBar, 2); Controls.SetChildIndex(_nav, 3); Controls.SetChildIndex(_strip, 4);
         _pageArea.Controls.SetChildIndex(_content, 0); _pageArea.Controls.SetChildIndex(_saveBar, 1); _pageArea.Controls.SetChildIndex(_find, 2);
         AppState.Windows.Add(this);
+        Diag.TabAudioSummary ??= AudioSummaryAll;
         FormClosing += OnClosing;
         FormClosed += (_, _) =>
         {
@@ -231,6 +232,7 @@ sealed class MainForm : Form
             var c = new CefTab(this, url, priv);
             c.AutoRefresh.Changed += (_, _) => { if (c == Current) UpdateLive(); };
             c.FindResult += (n, a) => { if (c == Current) _find.ShowResult(n, a); };
+            c.AudioChanged += (_, _) => { if (!IsDisposed) _strip.Invalidate(); };
             tab = c;
         }
         var page = new BrowserPage { Tag = tab, Pinned = pinned && !priv };
@@ -270,14 +272,16 @@ sealed class MainForm : Form
     {
         if (p.Tag is not IBrowserTab t) return new TabLook("", false, false, false);
         var title = NewTabPage.IsNewTab(t.Url) ? "New tab" : t.Title;
-        return new TabLook(title.Length > 0 ? title : (t.IsPrivate ? "Private" : "New tab"), t.IsPrivate, t.IsIeMode, t is CefTab c && c.IsLoading);
+        int audio = t is CefTab ca ? ca.Audio.Icon(ca.AudioPlaying) : 0;
+        return new TabLook(title.Length > 0 ? title : (t.IsPrivate ? "Private" : "New tab"), t.IsPrivate, t.IsIeMode, t is CefTab c && c.IsLoading, audio);
     }
 
     void SetLabel(BrowserPage page)
     {
         if (page.Tag is not IBrowserTab t) return;
         var look = LookOf(page);
-        page.Tip = (page.Pinned ? "Pinned: " : "") + look.Title + "\n" + (NewTabPage.IsNewTab(t.Url) ? "New tab page" : t.Url);
+        page.Tip = (page.Pinned ? "Pinned: " : "") + look.Title + "\n" + (NewTabPage.IsNewTab(t.Url) ? "New tab page" : t.Url)
+            + (t is CefTab ct && !ct.Audio.IsDefault ? "\n" + (ct.Audio.Muted ? "Muted" : "Volume " + ct.Audio.Volume + "%") : t is CefTab cp && cp.AudioPlaying ? "\nPlaying sound" : "");
         _strip.Invalidate();
     }
 
@@ -785,6 +789,12 @@ sealed class MainForm : Form
         zoom.DropDownItems.Add(def);
         zoom.DropDownItems.Add(new ToolStripMenuItem("Zoom is per tab and isn't remembered per site.") { Enabled = false });
         _menu.DropDownItems.Add(zoom);
+        var au = Current as CefTab;
+        Add(_menu, au == null ? "Volume & mute (this tab)" : "Volume & mute (this tab): " + (au.Audio.Muted ? "muted" : au.Audio.Volume + "%") + "...", () =>
+        {
+            if (Current is CefTab c0 && _strip.Selected is BrowserPage p0) ShowVolume(c0, p0);
+            else { Diag.Log("audio", "volume dialog not available: this tab is in IE mode or has no page", DiagLevel.Warn); MessageBox.Show(this, "Volume and mute work in normal (Chromium) tabs, not in IE mode.", "Volume & mute"); }
+        });
         _menu.DropDownItems.Add(new ToolStripSeparator());
 
         Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); AppState.Visits.Clear(); AppState.SaveVisits(); RefreshAutocomplete(); Diag.Log("settings", "history and most-used tiles cleared"); });
@@ -828,7 +838,7 @@ sealed class MainForm : Form
 #if !STANDARD
             " Total" +
 #endif
-            " 0.5.0 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+            " 0.5.1 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
         foreach (ToolStripItem i in _menu.DropDownItems) if (i is ToolStripMenuItem mi && mi.HasDropDownItems) MenuFit.Hook(mi, this, submenu: true);
         Theme.ApplyDropDown(_menu.DropDown);
     }
@@ -1166,7 +1176,9 @@ sealed class MainForm : Form
     {
         int idx = _strip.Pages.IndexOf(old);
         Diag.Log("tabs", "switched tab to " + (ie ? "IE mode " : "normal mode ") + url);
+        var keep = (old.Tag as CefTab)?.Audio.Copy();
         OpenTab(url, forceIe: ie, at: idx, pinned: old.Pinned);
+        if (keep != null && !keep.IsDefault && _strip.Pages.ElementAtOrDefault(Math.Max(0, Math.Min(idx, _strip.Pages.Count - 1)))?.Tag is CefTab nc) nc.SetAudio(keep.Volume, keep.Muted, "engine switch");
         _strip.Pages.Remove(old); _content.Controls.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose();
         if (old.Pinned) SavePinned();
         _strip.Invalidate();
@@ -1183,6 +1195,44 @@ sealed class MainForm : Form
 
     // ----- tab strip: right-click menu, tab list, hidden tabs -----
 
+    /// <summary>Volume & mute (this tab). Changes apply straight away; the tab strip icon follows.</summary>
+    /// <summary>Per-tab audio state of every open tab in every window, for the diagnostics report and export.</summary>
+    internal static string AudioSummaryAll()
+    {
+        var sb = new System.Text.StringBuilder();
+        int w = 0;
+        foreach (var win in AppState.Windows.ToList())
+        {
+            w++;
+            try
+            {
+                var pages = win._strip.Pages.Concat(win._hidden).ToList();
+                if (pages.Count == 0) { sb.Append("window ").Append(w).Append(": no tabs\r\n"); continue; }
+                int i = 0;
+                foreach (var p in pages)
+                {
+                    i++;
+                    if (p.Tag is not IBrowserTab t) continue;
+                    var host = t.IsPrivate ? "(private tab)" : HostPatterns.HostOf(t.Url);
+                    var c = t as CefTab;
+                    sb.Append("window ").Append(w).Append(win._isPrivateWindow ? " (private)" : "").Append(' ')
+                      .Append(LeanBrowser.Core.TabAudioReport.Line(i, t.IsIeMode ? "IE mode" : c == null ? "preview" : "web", host, c?.Audio, c?.AudioPlaying ?? false, win._hidden.Contains(p), p.Pinned)).Append("\r\n");
+                }
+            }
+            catch (Exception ex) { sb.Append("window ").Append(w).Append(": ").Append(ex.Message).Append("\r\n"); }
+        }
+        if (sb.Length == 0) sb.Append("no windows\r\n");
+        return sb.ToString().TrimEnd();
+    }
+
+    void ShowVolume(CefTab tab, BrowserPage page)
+    {
+        Diag.Log("audio", "volume dialog opened for tab " + (HostPatterns.HostOf(tab.Url) is var h && h.Length > 0 ? h : "(no page)") + " (" + tab.Audio.Describe() + ")");
+        using var f = new VolumeForm(HostPatterns.HostOf(tab.Url), tab.Audio.Copy(), (v, m, how) => { if (!tab.View.IsDisposed) tab.SetAudio(v, m, how); });
+        f.ShowDialog(this);
+        _strip.Invalidate();
+    }
+
     void ShowTabMenu(BrowserPage tp, Point screen)
     {
         if (tp.Tag is not IBrowserTab t) return;
@@ -1190,8 +1240,14 @@ sealed class MainForm : Form
         var m = new ContextMenuStrip();
         void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => BeginInvoke(a); m.Items.Add(i); }
         A("Reload", () => t.Reload());
-        A("Duplicate", () => { Diag.Log("tabs", "duplicated tab " + DiagUrl(t.Url, t.IsPrivate)); OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _strip.Pages.IndexOf(tp) + 1); }, t.Url.StartsWith("http") || NewTabPage.IsNewTab(t.Url));
+        A("Duplicate", () => { Diag.Log("tabs", "duplicated tab " + DiagUrl(t.Url, t.IsPrivate)); var src = (t as CefTab)?.Audio.Copy(); OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _strip.Pages.IndexOf(tp) + 1); if (src != null && !src.IsDefault && Current is CefTab dup && dup != t) dup.SetAudio(src.Volume, src.Muted, "duplicated tab"); }, t.Url.StartsWith("http") || NewTabPage.IsNewTab(t.Url));
         A(tp.Pinned ? "Unpin tab" : "Pin tab", () => TogglePin(tp), !t.IsPrivate && !_isPrivateWindow);
+        if (t is CefTab at)
+        {
+            A(at.Audio.Muted ? "Unmute tab" : "Mute tab", () => at.SetAudio(at.Audio.Volume, !at.Audio.Muted, "tab menu"));
+            A("Volume... (" + at.Audio.Volume + "%)", () => ShowVolume(at, tp));
+        }
+        else A("Volume & mute (not in IE mode)", () => { }, false);
         A("Hide tab (keeps running)", () => HideTab(tp));
         if (t.IsIeMode) A("Switch to normal mode", () => SwitchEngine(tp, false));
         else if (t.IsPrivate || _isPrivateWindow) A("Switch to IE mode (not in private tabs)", () => { }, false);

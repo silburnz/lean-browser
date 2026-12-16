@@ -14,7 +14,9 @@ sealed class BrowserPage : Panel
 readonly struct TabLook
 {
     public readonly string Title; public readonly bool Private, Ie, Loading;
-    public TabLook(string title, bool priv, bool ie, bool loading) { Title = title; Private = priv; Ie = ie; Loading = loading; }
+    /// <summary>Audio icon: 0 none, 1 playing, 2 playing below 100%, 3 muted.</summary>
+    public readonly int Audio;
+    public TabLook(string title, bool priv, bool ie, bool loading, int audio = 0) { Title = title; Private = priv; Ie = ie; Loading = loading; Audio = audio; }
 }
 
 /// <summary>Lean Browser's own tab strip (replaces the WinForms TabControl, whose white header ignored the theme).
@@ -111,11 +113,25 @@ sealed class TabStrip : Control
             if (page.Pinned)
             {
                 var t = look.Ie ? "IE" : FirstLetter(look.Title);
+                if (look.Audio != 0)
+                {
+                    // pinned tabs are narrow: the letter moves up a little and a small static speaker sits at the bottom
+                    var lr = new Rectangle(r.Left, r.Top - 3, r.Width, r.Height);
+                    TextRenderer.DrawText(g, t, _bold ??= new Font(Font, FontStyle.Bold), lr, fore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    DrawSpeaker(g, new Rectangle(r.Left + r.Width / 2 - 6, r.Bottom - 11, 12, 9), look.Audio, fore);
+                    continue;
+                }
                 TextRenderer.DrawText(g, t, _bold ??= new Font(Font, FontStyle.Bold), r, fore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 continue;
             }
             bool showClose = sel || hov || r.Width >= 120;
-            var tr = new Rectangle(r.Left + 8, r.Top, r.Width - (showClose ? 32 : 12), r.Height);
+            int left = r.Left + 8;
+            if (look.Audio != 0 && r.Width >= 70)
+            {
+                DrawSpeaker(g, new Rectangle(left, r.Top + (r.Height - 10) / 2, 14, 10), look.Audio, fore);
+                left += 18;
+            }
+            var tr = new Rectangle(left, r.Top, r.Right - (showClose ? 32 : 12) - left, r.Height);
             TextRenderer.DrawText(g, prefix + (look.Loading ? "\u2026 " : "") + look.Title, Font, tr, fore, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             if (showClose)
             {
@@ -127,6 +143,26 @@ sealed class TabStrip : Control
         Button(g, _plus, "+", _hoverPart == "plus");
         if (_moreBtn != Rectangle.Empty) Button(g, _moreBtn, "\u2304", _hoverPart == "more");
         if (_hiddenBtn != Rectangle.Empty) Button(g, _hiddenBtn, "Hidden (" + HiddenCount + ")", _hoverPart == "hidden");
+    }
+
+    /// <summary>Static speaker icon (no animation): 1 speaker with waves, 2 speaker with one wave (below 100%), 3 muted (cross).</summary>
+    static void DrawSpeaker(Graphics g, Rectangle r, int kind, Color c)
+    {
+        using var b = new SolidBrush(c);
+        using var pen = new Pen(c, 1.3f);
+        float x = r.Left, y = r.Top, h = r.Height, mid = y + h / 2f;
+        g.FillRectangle(b, x, mid - 2, 3, 4);
+        g.FillPolygon(b, new[] { new PointF(x + 3, mid - 2), new PointF(x + 6.5f, y), new PointF(x + 6.5f, y + h), new PointF(x + 3, mid + 2) });
+        if (kind == 3)
+        {
+            g.DrawLine(pen, x + 8.5f, mid - 3, x + 13.5f, mid + 3);
+            g.DrawLine(pen, x + 13.5f, mid - 3, x + 8.5f, mid + 3);
+        }
+        else
+        {
+            g.DrawArc(pen, x + 5.5f, mid - 3, 6, 6, -60, 120);
+            if (kind == 1) g.DrawArc(pen, x + 4.5f, mid - 5, 10, 10, -60, 120);
+        }
     }
 
     void Button(Graphics g, Rectangle r, string text, bool hot)

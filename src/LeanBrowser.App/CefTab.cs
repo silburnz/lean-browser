@@ -178,8 +178,15 @@ sealed class CefTab : IBrowserTab
         _web.FindHandler = new TabFindHandler(this);
         _web.JavascriptObjectRepository.Settings.JavascriptBindingApiGlobalObjectName = Inject.BridgeName; // no window.CefSharp
         ZoomPercent = AppState.DefaultZoom;
-        _web.IsBrowserInitializedChanged += (_, _) => ApplyZoom();
-        _web.FrameLoadStart += (_, e) => { if (e.Frame.IsMain) ApplyZoom(); };
+        _web.IsBrowserInitializedChanged += (_, _) => { ApplyZoom(); ApplyAudio(); };
+        _web.FrameLoadStart += (_, e) =>
+        {
+            if (!e.Frame.IsMain) return;
+            ApplyZoom();
+            bool was;
+            lock (_audioFrames) { was = _audioFrames.Count > 0; _audioFrames.Clear(); }
+            if (was) UI(() => AudioChanged?.Invoke(this, EventArgs.Empty));
+        };
         _web.LoadError += (_, e) =>
         {
             if (e.ErrorCode == CefErrorCode.Aborted) return; // normal when a load is replaced by another
@@ -218,6 +225,63 @@ sealed class CefTab : IBrowserTab
 
     /// <summary>Applies this tab's zoom to the engine. Chromium keeps zoom per host internally, so it is re-applied whenever this
     /// tab loads a page or is selected; that keeps two tabs on the same site at their own zoom.</summary>
+    // ----- per-tab volume and mute (0.5.1): session only, never per site -----
+    public readonly TabAudio Audio = new();
+    /// <summary>Frames (by identifier) that reported playing sound.</summary>
+    readonly HashSet<string> _audioFrames = new();
+    public bool AudioPlaying { get { lock (_audioFrames) return _audioFrames.Count > 0; } }
+    public event EventHandler? AudioChanged;
+
+    string AudioLabel() { try { return HostPatterns.HostOf(Url) is var h && h.Length > 0 ? h : "(no page)"; } catch { return "(no page)"; } }
+
+    /// <summary>Sets this tab's volume (0-100) and mute. Mute also uses CEF's own audio mute, which silences everything the
+    /// tab plays (including sound the page script can't reach).</summary>
+    public void SetAudio(int volume, bool muted, string how)
+    {
+        int bv = Audio.Volume; bool bm = Audio.Muted;
+        Audio.Volume = volume; Audio.Muted = muted;
+        ApplyAudio();
+        if (bv != Audio.Volume || bm != Audio.Muted)
+            Diag.Log("audio", "tab " + AudioLabel() + ": " + (bm ? "muted" : bv + "%") + " -> " + (Audio.Muted ? "muted (volume " + Audio.Volume + "%)" : Audio.Volume + "%") + " (" + how + ")");
+        UI(() => { AudioChanged?.Invoke(this, EventArgs.Empty); Changed(); });
+    }
+
+    public void ApplyAudio()
+    {
+        try
+        {
+            if (!_web.IsBrowserInitialized || _web.IsDisposed) return;
+            try { _web.GetBrowserHost()?.SetAudioMuted(Audio.Muted); } catch (Exception ex) { Diag.Log("audio", "CEF mute failed: " + ex.Message, DiagLevel.Warn); }
+            var b = _web.GetBrowser();
+            if (b == null) return;
+            var full = TabAudio.Script(Inject.Resource("inject/tab-audio.js"), Audio);
+            foreach (var f in b.GetAllFrames())
+            {
+                if (!f.IsValid) continue;
+                var u = f.Url ?? "";
+                if (BotProtection.IsChallengeUrl(u)) continue;
+                // the full script installs itself once (and applies the state if it is already there), so strict sites get it on first change
+                f.ExecuteJavaScriptAsync(Inject.Bridge(full));
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>Injects the volume script into a frame with this tab's current state.</summary>
+    internal void InjectAudio(IFrame frame)
+    {
+        try { frame.ExecuteJavaScriptAsync(TabAudio.Script(Inject.Resource("inject/tab-audio.js"), Audio)); } catch { }
+    }
+
+    void OnAudioMessage(IFrame? frame, Dictionary<string, object> m)
+    {
+        bool playing = m.TryGetValue("playing", out var p) && p is bool pb && pb;
+        var id = frame?.Identifier ?? "main";
+        bool changed;
+        lock (_audioFrames) changed = playing ? _audioFrames.Add(id) && _audioFrames.Count == 1 : _audioFrames.Remove(id) && _audioFrames.Count == 0;
+        if (changed) { Diag.Log("audio", "tab " + AudioLabel() + (playing ? ": started playing sound" : ": stopped playing sound") + " (" + Audio.Describe() + ")"); UI(() => AudioChanged?.Invoke(this, EventArgs.Empty)); }
+    }
+
     public void ApplyZoom()
     {
         try { if (_web.IsBrowserInitialized && !_web.IsDisposed) _web.GetBrowserHost()?.SetZoomLevel(Scaling.PercentToLevel(ZoomPercent)); } catch { }
@@ -370,6 +434,11 @@ sealed class CefTab : IBrowserTab
                 UI(() => OnPasswordMessage(op, host, user, pass, fr));
             }
             catch { }
+            return;
+        }
+        if ((string)kind == "audio")
+        {
+            try { OnAudioMessage(frame, m); } catch { }
             return;
         }
         if ((string)kind == "zoom")
@@ -670,6 +739,10 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
         if (AppState.ShowDislikes && frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/ryd.js"));
         if (frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/live.js"));
         if (frame.IsMain) frame.ExecuteJavaScriptAsync(Inject.Bridge(ZoomWheelJs)); // Ctrl+scroll zooms this tab only
+        // Per-tab volume: every http(s) frame, except challenge/captcha frames, and strict bot-protection sites (Kick) only
+        // once this tab's volume or mute has been changed (their pages stay untouched otherwise).
+        if (!BotProtection.IsChallengeUrl(url) && (!(BotProtection.IsStrictSite(url) || BotProtection.IsStrictSite(_tab.Url)) || !_tab.Audio.IsDefault))
+            _tab.InjectAudio(frame);
     }
 
     internal static bool IsYouTube(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Host == "youtube.com" || u.Host.EndsWith(".youtube.com"));

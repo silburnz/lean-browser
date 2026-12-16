@@ -458,6 +458,39 @@ Console.WriteLine("\nBot-protection sites and challenge requests (Kick)");
     }
 }
 
+Console.WriteLine("\nPer-tab volume and mute (0.5.1)");
+{
+    var a = new TabAudio();
+    Check(a.Volume == 100 && !a.Muted && a.IsDefault && a.Effective == 1.0 && a.Icon(false) == 0 && a.Icon(true) == 1, "new tab: 100%, not muted, speaker only while playing");
+    a.Volume = 40;
+    Check(a.Volume == 40 && Math.Abs(a.Effective - 0.4) < 1e-9 && a.Icon(true) == 2 && a.Icon(false) == 0 && !a.IsDefault, "40%: gain 0.4, low-volume speaker while playing");
+    a.Volume = 150; Check(a.Volume == 100, "volume above 100 is clamped to 100");
+    a.Volume = -20; Check(a.Volume == 0 && a.Effective == 0 && a.Icon(false) == 3, "volume below 0 is clamped to 0, shown as muted");
+    a.Volume = 70; a.Muted = true;
+    Check(a.Effective == 0 && a.Volume == 70 && a.Icon(true) == 3 && a.Icon(false) == 3, "mute: gain 0, volume kept, muted icon even when silent");
+    a.Muted = false; Check(a.Volume == 70 && Math.Abs(a.Effective - 0.7) < 1e-9, "unmute restores the tab volume");
+    a.Volume = 98; Check(a.Nudge(1) == 100 && a.Nudge(-1) == 93, "nudge moves in steps of 5 and stops at the ends");
+    Check(TabAudio.ParsePercent(" 40 % ") == 40 && TabAudio.ParsePercent("0") == 0 && TabAudio.ParsePercent("250") == 100 && TabAudio.ParsePercent("-3") == 0 && TabAudio.ParsePercent("abc") == null && TabAudio.ParsePercent("") == null, "typed percentage parsed and clamped");
+    a.Volume = 35; a.Muted = true;
+    Check(a.ToJson() == "{\"v\":0.35,\"m\":true}", "state JSON for the page script: " + a.ToJson());
+    Check(TabAudio.Script("x=__LB_AUDIO__;", a) == "x={\"v\":0.35,\"m\":true};", "page script gets the tab state");
+    Check(a.ApplyScript().Contains("{\"v\":0.35,\"m\":true}") && a.ApplyScript().Contains("__lbAudio"), "update script carries the state");
+    var cp = a.Copy(); cp.Volume = 10;
+    Check(a.Volume == 35 && cp.Volume == 10 && cp.Muted, "copy is independent (duplicate / engine switch)");
+    Check(a.Describe() == "muted (volume 35%)", "description for diagnostics");
+    Check(TabAudioReport.Line(2, "web", "youtube.com", a, true, false, true) == "tab 2: web youtube.com, pinned, muted (volume 35%), playing sound", "diagnostics line per tab");
+    Check(TabAudioReport.Line(3, "IE mode", "nvr", null, false, true, false) == "tab 3: IE mode nvr, hidden, volume control not available", "diagnostics line for an IE tab");
+    string? js = null;
+    for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && js == null; d = d.Parent)
+    { foreach (var p in new[] { Path.Combine(d.FullName, "src", "LeanBrowser.App", "inject", "tab-audio.js"), Path.Combine(d.FullName, "LeanBrowser.App", "inject", "tab-audio.js") }) if (js == null && File.Exists(p)) js = p; }
+    if (js == null) Console.WriteLine("  skip page script check (tab-audio.js not found)");
+    else
+    {
+        var t = File.ReadAllText(js);
+        Check(t.Contains("__LB_AUDIO__") && t.Contains("HTMLMediaElement.prototype") && t.Contains("AudioNode.prototype") && t.Contains("createGain") && t.Contains("'play'") && !TabAudio.Script(t, a).Contains("__LB_AUDIO__"), "page script hooks media elements and Web Audio, and its placeholder is filled");
+    }
+}
+
 Console.WriteLine("\nStandard edition contains no Totalmobile code");
 {
     var dir = Environment.GetEnvironmentVariable("LB_STANDARD_DIR") ?? "";

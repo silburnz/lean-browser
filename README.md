@@ -1,4 +1,4 @@
-# Lean Browser 0.5.0
+# Lean Browser 0.5.1
 
 StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
 
@@ -19,6 +19,19 @@ This repository is **private** on GitHub. The Total edition contains Totalmobile
 
 ## Installers
 `installer/build-installers.sh 0.4.0` builds both editions and runs NSIS (`makensis`) to produce `release/installers/LeanBrowser-Setup-0.4.0.exe` and `LeanBrowserTotal-Setup-0.4.0.exe`. They are per-user (no admin), add Start menu shortcuts and an optional desktop shortcut, close a running Lean Browser before an in-place upgrade, offer "Launch now" at the end, and register an uninstaller that asks whether to keep or remove the user data (kept by default). No telemetry and no Microsoft components are added.
+
+## New in 0.5.1: per-tab volume and mute
+- **Where:** right-click a tab for **Mute tab / Unmute tab** and **Volume... (n%)**, or use Menu > **Volume & mute (this tab)**. The dialog has a 0-100% slider, a percentage box, **Mute this tab** and **Reset to 100%**. Changes apply straight away.
+- **Scope:** each tab has its own volume and mute, kept for this session only and never remembered per site. New tabs start at 100%. A duplicated tab, or a tab switched between engines and back, keeps its setting.
+- **How it works:**
+  - An injected script runs in every http(s) frame, including iframes. For video and audio elements it makes what plays = the page's own volume x the tab volume, and mutes it when the tab is muted. The page still sees and sets its own volume, and doesn't get volumechange events caused by the tab setting.
+  - Elements added later are picked up by a MutationObserver.
+  - Web Audio: anything connected to the speakers goes through one GainNode per AudioContext that carries the tab volume.
+  - Mute also uses CEF's own audio mute (SetAudioMuted), which silences everything the tab plays.
+- **Tab icon:** a static speaker on tabs that are playing sound, a speaker with fewer waves when playing below 100%, and a muted speaker when the tab is muted or at 0%. Pinned tabs show a small speaker under the letter. The tab tooltip shows the volume or "Muted". The icon never flashes or pulses.
+- **IE mode:** no volume control. The tab menu shows it disabled.
+- **Kick and other strict bot-protection sites:** the script isn't injected while the tab is at 100% and unmuted, so the page stays untouched. It is injected the first time you change that tab's volume or mute. Challenge and captcha frames never get it.
+- **Diagnostics:** the new **audio** area logs every volume or mute change (with where it came from), when a tab starts or stops playing sound, and when the dialog opens. The diagnostics report and export list each tab's engine, site, volume/mute and whether it is playing. Private tabs are listed without their site.
 
 ## New in 0.5.0
 - **Tidier header:** one themed tab strip (dark tabs with close buttons in Dark/Ledger, a + button, an overflow list and a Hidden list) replaces the old white tab header and the separate tools row. The order is: tabs, toolbar, bookmarks bar, then the find bar above the page. It looks the same in System, Light, Dark and Ledger.
