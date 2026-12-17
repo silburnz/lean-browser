@@ -135,13 +135,62 @@ sealed class CefTab : IBrowserTab
         catch { }
     }
     public Control View => _web;
-    public string Url => _url;
-    public string Title => _title.Length > 0 ? _title : _url;
+    /// <summary>While the crashed-tab page shows, the tab still reports the page that crashed (address bar, session, history).</summary>
+    public string Url => CrashedPage.IsCrashed(_url) && _crashedUrl.Length > 0 ? _crashedUrl : _url;
+    public string Title => CrashedPage.IsCrashed(_url) ? "This tab crashed" : _title.Length > 0 ? _title : _url;
+    readonly TabCrashPolicy _crash = new();
+    volatile string _crashedUrl = "";
+
+    /// <summary>The renderer for this tab stopped (out of memory, killed, crashed): reload once by itself, and if it crashes
+    /// again within two minutes show the "This tab crashed" page with a Reload button instead of a blank white page.</summary>
+    internal void OnRendererCrashed(string status, int code) => UI(() =>
+    {
+        var url = Url;
+        var why = TabCrashPolicy.Describe(status, code);
+        var where = IsPrivate ? "a private tab" : (HostPatterns.HostOf(url) is var h && h.Length > 0 ? h : url);
+        bool auto = _crash.OnCrash(DateTime.Now) && (url.StartsWith("http", StringComparison.OrdinalIgnoreCase) || NewTabPage.IsNewTab(url));
+        Diag.Log("crash", "tab crashed on " + where + ": " + why + " (status " + status + ", code " + code + "); " +
+            (auto ? "reloading it once automatically" : "showing the crashed-tab page with Reload (crash " + _crash.Crashes + ", auto-reloads so far " + _crash.AutoReloads + ")"), DiagLevel.Error);
+        try
+        {
+            if (auto) { _crashedUrl = ""; _web.Load(url); }
+            else { _crashedUrl = url; _web.Load(CrashedPage.For(url, why, _crash.AutoReloads > 0)); }
+        }
+        catch (Exception ex) { Diag.Log("crash", "couldn't reload or show the crashed-tab page: " + ex.Message, DiagLevel.Error); }
+    });
+
+    /// <summary>Reload pressed on the crashed-tab page (the link goes back to the page): the next crash may auto-reload again.</summary>
+    internal void NoteLeavingCrashedPage(string target)
+    {
+        if (!CrashedPage.IsCrashed(_url)) return;
+        bool reload = _crashedUrl.Length > 0 && string.Equals(target, _crashedUrl, StringComparison.Ordinal);
+        if (reload) _crash.OnManualReload();
+        Diag.Log("crash", reload ? "Reload pressed on the crashed-tab page" : "left the crashed-tab page");
+    }
     public bool CanGoBack, CanGoForward, IsLoading;
     public ChromiumWebBrowser Browser => _web;
-    /// <summary>YouTube live stream / premiere / "can't play" detected on this tab: show "Play in player".</summary>
-    public volatile bool LiveOffer;
+    /// <summary>YouTube live stream / premiere / "can't play" detected on this tab (inject/live.js).</summary>
+    public volatile bool YtLiveOffer;
     public volatile string LiveUrl = "", LiveTitle = "";
+    /// <summary>A video/audio on this page failed to decode (inject/media.js): offer Play in player on any site.</summary>
+    public volatile bool DecodeFailed;
+    public volatile string DecodeUrl = "";
+    /// <summary>Show "Play in player": YouTube live/premiere/can't play, any page on a streaming site (Kick, Twitch, Rumble...),
+    /// or any page whose video couldn't be decoded.</summary>
+    public bool LiveOffer => StreamSites.Offer(Url, YtLiveOffer, DecodeFailed);
+    /// <summary>What to hand mpv.</summary>
+    public string PlayerUrl => DecodeFailed && DecodeUrl.Length > 0 ? DecodeUrl : YtLiveOffer && LiveUrl.Length > 0 ? LiveUrl : Url;
+    /// <summary>Why the button shows, for the log and tooltip.</summary>
+    public string PlayerReason
+    {
+        get
+        {
+            if (DecodeFailed) return "video couldn't be played here";
+            var site = StreamSites.StreamSiteOf(Url);
+            if (site == "YouTube") return "YouTube live stream, premiere or can't-play video";
+            return site.Length > 0 ? site + " stream or video" : "";
+        }
+    }
     /// <summary>Hidden tabs: tell CEF the browser is hidden (background throttling). Auto Refresh still runs from the host timer.</summary>
     public void SetHidden(bool hidden)
     {
@@ -333,7 +382,11 @@ sealed class CefTab : IBrowserTab
     public void Navigate(string url) => _web.LoadUrl(url);
     public void GoBack() { if (_web.CanGoBack) _web.Back(); }
     public void GoForward() { if (_web.CanGoForward) _web.Forward(); }
-    public void Reload() => _web.Reload();
+    public void Reload()
+    {
+        if (CrashedPage.IsCrashed(_url) && _crashedUrl.Length > 0) { Diag.Log("crash", "Reload (toolbar/F5) on the crashed-tab page"); _crash.OnManualReload(); _web.Load(_crashedUrl); return; }
+        _web.Reload();
+    }
     public void Close()
     {
         AutoRefresh.Stop();
@@ -446,6 +499,36 @@ sealed class CefTab : IBrowserTab
             try { int dir = m.TryGetValue("dir", out var dv) && dv != null ? Convert.ToInt32(dv) : 0; if (dir != 0) UI(() => ChangeZoom(dir > 0 ? 1 : -1, "Ctrl+scroll")); } catch { }
             return;
         }
+        if ((string)kind == "link")
+        {
+            try
+            {
+                string S(string k) => m.TryGetValue(k, out var v) && v != null ? v.ToString() ?? "" : "";
+                var u = S("url");
+                if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    OpenLinkTab(u, m.TryGetValue("fg", out var fv) && fv is bool fb && fb, S("how") + ", page had cancelled the click");
+            }
+            catch { }
+            return;
+        }
+        if ((string)kind == "media")
+        {
+            try
+            {
+                string S(string k) => m.TryGetValue(k, out var v) && v != null ? v.ToString() ?? "" : "";
+                int code = m.TryGetValue("code", out var cv) && cv != null ? Convert.ToInt32(cv) : 0;
+                if (!StreamSites.IsDecodeFailure(code)) return;
+                var fu = S("frame");
+                // an embedded player on a streaming site: hand mpv the player's own page; otherwise the tab's page
+                var target = !frame.IsMain && StreamSites.StreamSiteOf(fu).Length > 0 ? fu : Url;
+                bool first = !DecodeFailed;
+                DecodeFailed = true; DecodeUrl = target;
+                if (first) Diag.Log("player", "a " + S("tag") + " on " + (IsPrivate ? "a private tab" : HostPatterns.HostOf(Url)) + " couldn't be played here (" + (code == 3 ? "decode error" : "format or codec not supported") + (S("message").Length > 0 ? ": " + S("message") : "") + "): Play in player offered", DiagLevel.Warn);
+                this.UI(this.Changed);
+            }
+            catch { }
+            return;
+        }
         if ((string)kind == "live")
         {
             try
@@ -453,9 +536,9 @@ sealed class CefTab : IBrowserTab
                 bool B(string k) => m.TryGetValue(k, out var v) && v is bool b && b;
                 string S(string k) => m.TryGetValue(k, out var v) && v != null ? v.ToString() ?? "" : "";
                 bool offer = B("watch") && (B("live") || B("premiere") || B("cantPlay"));
-                if (offer != this.LiveOffer || (offer && S("url") != this.LiveUrl))
+                if (offer != this.YtLiveOffer || (offer && S("url") != this.LiveUrl))
                     Diag.Log("player", offer ? "YouTube " + (B("cantPlay") ? "\"can't play this video\"" : B("premiere") ? "premiere" : "live stream") + " detected: Play in player available" : "left a YouTube live/premiere page");
-                this.LiveOffer = offer; this.LiveUrl = S("url"); this.LiveTitle = S("title");
+                this.YtLiveOffer = offer; this.LiveUrl = S("url"); this.LiveTitle = S("title");
                 this.UI(this.Changed);
             }
             catch { }
@@ -549,7 +632,17 @@ sealed class CefTab : IBrowserTab
         }
     }
 
-    internal void OpenFromPopup(string url) => UI(() => _owner.OpenTab(url, isPrivate: IsPrivate));
+    internal void OpenFromPopup(string url) => OpenLinkTab(url, true, "new-tab link");
+
+    string _lastLink = ""; DateTime _lastLinkAt;
+    /// <summary>Opens a link from this page in a new tab next to this one. The engine (OnBeforePopup) and the page fallback
+    /// script (links whose click the page swallowed) can both report one click, so a repeat within 1.5 s is ignored.</summary>
+    internal void OpenLinkTab(string url, bool foreground, string how) => UI(() =>
+    {
+        if (url == _lastLink && (DateTime.Now - _lastLinkAt).TotalMilliseconds < 1500) { Diag.Log("tabs", "same link reported twice (" + how + "), opened once"); return; }
+        _lastLink = url; _lastLinkAt = DateTime.Now;
+        _owner.OpenLinkTab(this, url, foreground, how);
+    });
 
     internal void SearchImage(string imageUrl, string engineId) => UI(() =>
     {
@@ -566,6 +659,7 @@ sealed class TabRequestHandler : RequestHandler
     protected override void OnRenderProcessTerminated(IWebBrowser chromiumWebBrowser, IBrowser browser, CefTerminationStatus status, int errorCode, string errorMessage)
     {
         Diag.Log("crash", "page renderer stopped: " + status + " (code " + errorCode + ") " + (errorMessage ?? ""), DiagLevel.Error);
+        _tab.OnRendererCrashed(status.ToString(), errorCode);
     }
 
     readonly CefTab _tab;
@@ -579,6 +673,8 @@ sealed class TabRequestHandler : RequestHandler
     {
         if (frame.IsMain && !isRedirect)
         {
+            _tab.NoteLeavingCrashedPage(request.Url);
+            _tab.DecodeFailed = false; _tab.DecodeUrl = "";
             Interlocked.Exchange(ref _tab.BlockedCount, 0);
             _tab.AbVia = ""; _tab.AbHtml = ""; _tab.AbError = ""; _tab.AbScriptlets = 0; _tab.AbHide = 0; _tab.AbProc = 0; _tab.AbFrames = 0; _tab.YtAds = -2;
         }
@@ -688,14 +784,23 @@ sealed class TabLifeSpanHandler : LifeSpanHandler
         newBrowser = null;
         // Popup blocking: only user-initiated popups open. window.open() popups (sign-in and captcha windows) open as a real
         // popup window that keeps window.opener, so the page gets its answer back; links with target=_blank open as a new tab.
-        if (!userGesture || string.IsNullOrEmpty(targetUrl)) return true;
-        if (targetDisposition == WindowOpenDisposition.NewPopup)
+        // Middle-click / Ctrl+click on a link = NewBackgroundTab, Ctrl+Shift+click = NewForegroundTab (opened next to this tab).
+        var kind = LinkOpenRules.For(targetDisposition.ToString(), userGesture, targetUrl);
+        switch (kind)
         {
-            Diag.Log("compat", "popup window allowed (keeps opener) for " + (BotProtection.StrictSiteOf(_tab.Url).Length > 0 ? BotProtection.StrictSiteOf(_tab.Url) : "a site") + (_tab.IsPrivate ? " (private tab)" : ""));
-            return false;
+            case LinkOpen.Cancel:
+                if (!string.IsNullOrEmpty(targetUrl)) Diag.Log("tabs", "blocked a popup that wasn't started by a click (" + targetDisposition + ")");
+                return true;
+            case LinkOpen.Popup:
+                Diag.Log("compat", "popup window allowed (keeps opener) for " + (BotProtection.StrictSiteOf(_tab.Url).Length > 0 ? BotProtection.StrictSiteOf(_tab.Url) : "a site") + (_tab.IsPrivate ? " (private tab)" : ""));
+                return false;
+            case LinkOpen.BackgroundTab:
+                _tab.OpenLinkTab(targetUrl, false, "middle-click or Ctrl+click");
+                return true;
+            default:
+                _tab.OpenLinkTab(targetUrl, true, targetDisposition == WindowOpenDisposition.NewForegroundTab ? "Ctrl+Shift+click or a new-tab link" : "link opening a " + targetDisposition);
+                return true;
         }
-        _tab.OpenFromPopup(targetUrl);
-        return true;
     }
 }
 
@@ -739,6 +844,8 @@ sealed class TabRenderHandler : IRenderProcessMessageHandler
         if (AppState.ShowDislikes && frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/ryd.js"));
         if (frame.IsMain && IsYouTube(url)) frame.ExecuteJavaScriptAsync(Inject.Resource("inject/live.js"));
         if (frame.IsMain) frame.ExecuteJavaScriptAsync(Inject.Bridge(ZoomWheelJs)); // Ctrl+scroll zooms this tab only
+        frame.ExecuteJavaScriptAsync(Inject.Resource("inject/links.js")); // middle/Ctrl+click on links the page swallowed
+        frame.ExecuteJavaScriptAsync(Inject.Resource("inject/media.js")); // "can't play this video" -> offer Play in player
         // Per-tab volume: every http(s) frame, except challenge/captcha frames, and strict bot-protection sites (Kick) only
         // once this tab's volume or mute has been changed (their pages stay untouched otherwise).
         if (!BotProtection.IsChallengeUrl(url) && (!(BotProtection.IsStrictSite(url) || BotProtection.IsStrictSite(_tab.Url)) || !_tab.Audio.IsDefault))

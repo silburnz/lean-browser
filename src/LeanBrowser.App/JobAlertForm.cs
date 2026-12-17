@@ -54,7 +54,7 @@ sealed class JobAlertForm : Form
         flow.Controls.Add(Row(L("Beep every (s)"), _beepSec, L("Volume"), _volume, test));
         flow.Controls.Add(Row(_desktop, _statusOn, _status));
         flow.Controls.Add(Row(L("Only run on URLs containing (blank = all pages)"), _urlFilter));
-        flow.Controls.Add(new Label { Text = "Phone alerts: install the ntfy app, subscribe to the topic below, and turn on its 'keep alerting' option for urgent messages.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(3, 10, 3, 3) });
+        flow.Controls.Add(new Label { Text = Ntfy.PhoneSetupHelp, AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(3, 10, 3, 3) });
         flow.Controls.Add(Row(_ntfyOn));
         flow.Controls.Add(Row(L("Topic"), _topic, gen, copy));
         flow.Controls.Add(Row(L("Server"), _server, L("Reminder every (min)"), _remind));
@@ -67,7 +67,7 @@ sealed class JobAlertForm : Form
         Refill();
     }
 
-    string Budget() => $"{JobAlertService.Tracker.NtfyBudget.Count}/{Ntfy.DailyLimit} used today.";
+    string Budget() => Ntfy.BudgetLabel(JobAlertService.Tracker.NtfyBudget, DateTime.Now, "Lean");
 
     void OnChanged(object? s, EventArgs e) { if (!IsDisposed) BeginInvoke(new Action(Refill)); }
 

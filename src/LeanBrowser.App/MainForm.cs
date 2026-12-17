@@ -36,7 +36,7 @@ sealed class MainForm : Form
     readonly ToolStripDropDownButton _ie = new("IE mode") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
     readonly ToolStripDropDownButton _vpn = new("VPN") { ToolTipText = "Switch whole-PC VPN profile" };
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
-    readonly ToolStripButton _playInPlayer = new("Play in player") { Visible = false, ToolTipText = "Open this YouTube live stream or premiere in mpv (downloaded on first use)" };
+    readonly ToolStripButton _playInPlayer = new("Play in player") { Visible = false, ToolTipText = "Open this stream or video in mpv (downloaded on first use)" };
     readonly ToolStripDropDownButton _pw = new("Sign in") { ToolTipText = "Passwords: sign in with your Windows account to unlock saved logins" };
     readonly SaveLoginBar _saveBar = new();
     readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
@@ -214,7 +214,7 @@ sealed class MainForm : Form
 
     static string DiagUrl(string url, bool priv) => priv ? "(private tab)" : url;
 
-    public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null, int at = -1, bool pinned = false)
+    public void OpenTab(string url, bool? isPrivate = null, bool? forceIe = null, int at = -1, bool pinned = false, bool select = true)
     {
         bool priv = isPrivate ?? _isPrivateWindow;
         bool ie = !priv && (forceIe ?? AppState.Sites.IsIeMode(url)) && !SiteRules.NeverIe(url) && !NewTabPage.IsNewTab(url);
@@ -224,6 +224,7 @@ sealed class MainForm : Form
             var it = new IeTab();
             it.WantsChromium += u => BeginInvoke(new Action(() => OpenTab(u, isPrivate: false, forceIe: false)));
             it.FullscreenChanged += on => BeginInvoke(new Action(() => { if (on && Current == it) EnterImmersive(it); else if (!on) ExitImmersive(); }));
+            it.KeyForwarded += k => BeginInvoke(new Action(() => OnIeKey(it, k)));
             tab = it; tab.Navigate(url);
         }
         else if (Program.UiPreview) tab = new PreviewTab(url, priv);
@@ -241,8 +242,31 @@ sealed class MainForm : Form
         Diag.Log("tabs", "opened " + (priv ? "private " : "") + (ie ? "IE-mode " : "") + (page.Pinned ? "pinned " : "") + "tab " + DiagUrl(url, priv));
         InsertPage(page, at);
         _content.Controls.Add(page);
-        SelectPage(page);
+        if (select) SelectPage(page);
+        else
+        {
+            // background tab: lay it out at full size and create its browser now so the page loads while hidden
+            page.Bounds = _content.ClientRectangle;
+            try { _ = tab.View.Handle; } catch (Exception ex) { Diag.Log("tabs", "background tab couldn't start yet: " + ex.Message, DiagLevel.Warn); }
+            _strip.Invalidate();
+        }
         SetLabel(page);
+    }
+
+    // Tabs opened from links in a row go after each other, right of the tab they came from (like Chrome).
+    BrowserPage? _linkOpener; int _linkRun;
+
+    /// <summary>A link opened as a new tab (middle-click / Ctrl+click = background, Ctrl+Shift+click / target=_blank = foreground):
+    /// placed next to the tab it came from.</summary>
+    public void OpenLinkTab(IBrowserTab from, string url, bool foreground, string how)
+    {
+        var opener = _strip.Pages.FirstOrDefault(p => p.Tag == from);
+        if (opener == null) { OpenTab(url, isPrivate: from.IsPrivate, select: foreground); return; }
+        if (_linkOpener != opener) { _linkOpener = opener; _linkRun = 0; }
+        int at = LinkOpenRules.InsertIndex(_strip.Pages.IndexOf(opener), _linkRun, _strip.Pages.Count(p => p.Pinned), _strip.Pages.Count);
+        _linkRun++;
+        Diag.Log("tabs", "link opened in a new " + (foreground ? "foreground" : "background") + " tab (" + how + ") at position " + (at + 1) + " next to its tab: " + DiagUrl(url, from.IsPrivate));
+        OpenTab(url, isPrivate: from.IsPrivate, forceIe: false, at: at, select: foreground);
     }
 
     /// <summary>Pinned tabs always come first; a normal tab never goes in front of them.</summary>
@@ -259,6 +283,7 @@ sealed class MainForm : Form
         if (!_strip.Pages.Contains(page)) return;
         if (_immersive && _strip.Selected != page) ExitImmersive();
         var old = _strip.Selected;
+        if (page != _linkOpener) { _linkOpener = null; _linkRun = 0; } // switching tabs ends a run of link tabs
         _strip.Selected = page;
         page.Visible = true; page.BringToFront();
         if (old != null && old != page && _strip.Pages.Contains(old)) old.Visible = false;
@@ -448,7 +473,7 @@ sealed class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == Keys.Escape && _immersive) { (Current as IeTab)?.Fullscreen?.RequestExit(); ExitImmersive(); return true; }
+        if (keyData == Keys.Escape && _immersive) { (Current as IeTab)?.RequestFullscreenExit(); ExitImmersive(); return true; }
         if (keyData == Keys.Escape && _find.Visible && _find.ContainsFocus) { CloseFind(); return true; }
         if (IsShortcut(keyData)) { RunShortcut(keyData); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -559,11 +584,14 @@ sealed class MainForm : Form
         _strip.Invalidate(); Invalidate(true);
     }
 
+    string _lastPlayerOffer = "";
+
     async Task PlayInPlayerAsync()
     {
         if (Current is not CefTab t || !t.LiveOffer) return;
-        var url = t.LiveUrl.Length > 0 ? t.LiveUrl : t.Url; var title = t.LiveTitle;
-        Diag.Log("menus", "Play in player clicked");
+        var url = t.PlayerUrl; var title = t.LiveTitle.Length > 0 && t.YtLiveOffer ? t.LiveTitle : t.Title;
+        var site = StreamSites.StreamSiteOf(url); var host = HostPatterns.HostOf(url);
+        Diag.Log("player", "Play in player clicked: " + (site.Length > 0 ? site : host) + " (" + t.PlayerReason + ")" + (t.IsPrivate ? " from a private tab" : ""));
         try
         {
             if (!ExternalPlayer.Installed)
@@ -573,8 +601,8 @@ sealed class MainForm : Form
                 _status.Text = "Downloading the player...";
                 await ExternalPlayer.EnsureInstalled(msg => { try { BeginInvoke(new Action(() => _status.Text = msg)); } catch { } });
             }
-            ExternalPlayer.Play(url, title);
-            _status.Text = "Opened in mpv.";
+            ExternalPlayer.Play(url, title, site.Length > 0 ? site : host);
+            _status.Text = "Opened in mpv (its own window). If it doesn't start playing, Diagnostics > player shows why.";
         }
         catch (Exception ex)
         {
@@ -587,7 +615,16 @@ sealed class MainForm : Form
     {
         PasswordManager.Tick();
         var liveNow = Current is CefTab lt && lt.LiveOffer;
-        if (_playInPlayer.Visible != liveNow) { _playInPlayer.Visible = liveNow; FitAddress(); }
+        if (_playInPlayer.Visible != liveNow)
+        {
+            _playInPlayer.Visible = liveNow; FitAddress();
+            if (liveNow && Current is CefTab pt)
+            {
+                var key = pt.Url + "|" + pt.PlayerReason;
+                if (key != _lastPlayerOffer) { _lastPlayerOffer = key; Diag.Log("player", "Play in player offered: " + pt.PlayerReason + " on " + (pt.IsPrivate ? "a private tab" : HostPatterns.HostOf(pt.Url))); }
+            }
+        }
+        if (liveNow && Current is CefTab tt) _playInPlayer.ToolTipText = "Open this in mpv, its own player window (" + tt.PlayerReason + "). mpv and yt-dlp are downloaded on first use.";
         if (Current is CefTab t)
         {
             var a = t.AutoRefresh;
@@ -595,8 +632,7 @@ sealed class MainForm : Form
             _blocked.Text = AppState.Sites.IsBlockingEnabled(t.Url) ? $"Blocked on this page: {t.BlockedCount}" : "Shield off for this site";
             _status.Text = a.Running ? "Auto refresh: " + a.Status : (t.IsPrivate ? "Private tab: no history, cookies or storage are kept after the last private tab closes." : AdBlock.Status);
         }
-        foreach (var tp in AllPages) if (tp.Tag is IeTab ie) ie.Poll(); // MSHTML title changes don't always raise events
-        if (Current is IeTab) { _autoRefresh.Text = "Auto refresh"; _blocked.Text = ""; _status.Text = "IE mode (MSHTML) for the CCTV viewer. No ad blocking or other features run here."; }
+        if (Current is IeTab) { _autoRefresh.Text = "Auto refresh"; _blocked.Text = ""; _status.Text = ((IeTab)Current).HelperRunning ? "IE mode (MSHTML, 32-bit helper) for the CCTV viewer. No ad blocking or other features run here." : "IE mode helper isn't running. Press Reload on the page to start it."; }
     }
 
     void FitAddress()
@@ -838,7 +874,7 @@ sealed class MainForm : Form
 #if !STANDARD
             " Total" +
 #endif
-            " 0.5.1 by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+            " 0.6.0 (64-bit) by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
         foreach (ToolStripItem i in _menu.DropDownItems) if (i is ToolStripMenuItem mi && mi.HasDropDownItems) MenuFit.Hook(mi, this, submenu: true);
         Theme.ApplyDropDown(_menu.DropDown);
     }
@@ -1321,10 +1357,19 @@ sealed class MainForm : Form
         var scr = Screen.FromControl(this).Bounds;
         FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Normal; Bounds = scr;
         LayoutImmersive();
-        BeginInvoke(new Action(() => it.Fullscreen?.Fit("immersive")));
+        BeginInvoke(new Action(() => it.FitFullscreen("immersive")));
     }
 
     void LayoutImmersive() { }
+
+    /// <summary>A key typed in the IE helper's window (another process), handed back so tab shortcuts keep working.</summary>
+    void OnIeKey(IeTab it, Keys k)
+    {
+        Diag.Log("ie", "shortcut from the IE page: " + k);
+        if (k == Keys.Escape) { if (_immersive) ExitImmersive(); return; }
+        if (k == Keys.F11 && _immersive) { ExitImmersive(); return; }
+        if (IsShortcut(k)) RunShortcut(k);
+    }
 
     void ExitImmersive()
     {

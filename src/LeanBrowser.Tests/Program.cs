@@ -491,6 +491,78 @@ Console.WriteLine("\nPer-tab volume and mute (0.5.1)");
     }
 }
 
+Console.WriteLine("\n0.6.0: IE helper protocol");
+{
+    var line = IeProtocol.Encode("state", "Cam\tview\\1", "http://192.0.2.1/doc/page/preview.asp\nx", "1", "0");
+    Check(!line.Contains("\n") && line.StartsWith("state "), "encoded message is one line");
+    var (cmd, a) = IeProtocol.Decode(line);
+    Check(cmd == "state" && a.Length == 4 && a[0] == "Cam\tview\\1" && a[1].EndsWith("\nx") && a[2] == "1", "tabs, backslashes and newlines survive the round trip");
+    var (c2, a2) = IeProtocol.Decode("quit");
+    Check(c2 == "quit" && a2.Length == 0, "command with no arguments");
+    Check(IeProtocol.Decode("").Cmd == "" && IeProtocol.Decode(null).Args.Length == 0, "empty line is ignored");
+    Check(IeProtocol.Decode("nav http://x/a b\r").Args[0] == "http://x/a b", "trailing CR is dropped, spaces kept");
+    const int Ctrl = 0x20000, Shift = 0x10000, Alt = 0x40000;
+    Check(IeProtocol.ForwardKey(0x1B) && IeProtocol.ForwardKey(Ctrl | 0x54) && IeProtocol.ForwardKey(Ctrl | 0x57) && IeProtocol.ForwardKey(Ctrl | Shift | 0x54) && IeProtocol.ForwardKey(Ctrl | 0x09), "Esc, Ctrl+T, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab go back to the browser");
+    Check(!IeProtocol.ForwardKey(0x41) && !IeProtocol.ForwardKey(Ctrl | 0x43) && !IeProtocol.ForwardKey(Ctrl | 0x56) && !IeProtocol.ForwardKey(Alt | 0x25), "typing, Ctrl+C, Ctrl+V and Alt+Left stay in the IE page");
+}
+
+Console.WriteLine("\n0.6.0: crashed tab");
+{
+    var t0 = new DateTime(2026, 12, 17, 16, 0, 0);
+    var p = new TabCrashPolicy();
+    Check(p.OnCrash(t0), "first crash reloads by itself");
+    Check(!p.OnCrash(t0.AddSeconds(40)), "second crash within 2 minutes shows the crashed page instead (no loop)");
+    Check(!p.OnCrash(t0.AddSeconds(90)), "still no auto reload inside the window");
+    Check(p.OnCrash(t0.AddMinutes(5)), "after the page ran a while, the next crash auto-reloads again");
+    p.OnManualReload();
+    Check(p.OnCrash(t0.AddMinutes(5).AddSeconds(10)), "after Reload is pressed, the next crash may auto-reload");
+    Check(p.Crashes == 5 && p.AutoReloads == 3, "crash and auto-reload counts for diagnostics");
+    Check(TabCrashPolicy.Describe("ProcessCrashed", -536870904) == "the page ran out of memory" && TabCrashPolicy.Describe("OutOfMemory", 0) == "the page ran out of memory", "YouTube's -536870904 is reported as out of memory");
+    Check(TabCrashPolicy.Describe("ProcessWasKilled", 1).Contains("ended") && TabCrashPolicy.Describe("Weird", 7).Contains("code 7"), "other reasons are readable");
+}
+
+Console.WriteLine("\n0.6.0: link clicks");
+{
+    Check(LinkOpenRules.For("NewBackgroundTab", true, "https://a.example/") == LinkOpen.BackgroundTab, "middle-click / Ctrl+click: background tab");
+    Check(LinkOpenRules.For("NewForegroundTab", true, "https://a.example/") == LinkOpen.ForegroundTab, "Ctrl+Shift+click / target=_blank: foreground tab");
+    Check(LinkOpenRules.For("NewPopup", true, "https://login.example/") == LinkOpen.Popup, "window.open popup keeps its opener");
+    Check(LinkOpenRules.For("NewBackgroundTab", false, "https://ads.example/") == LinkOpen.Cancel && LinkOpenRules.For("NewForegroundTab", true, "") == LinkOpen.Cancel, "no click, no new tab (popup blocking kept)");
+    Check(LinkOpenRules.InsertIndex(2, 0, 0, 6) == 3 && LinkOpenRules.InsertIndex(2, 2, 0, 6) == 5, "new tabs go right after their tab, in order");
+    Check(LinkOpenRules.InsertIndex(0, 0, 2, 3) == 2 && LinkOpenRules.InsertIndex(4, 3, 0, 5) == 5, "never in front of pinned tabs, never past the end");
+}
+
+Console.WriteLine("\n0.6.0: Play in player on streaming sites");
+{
+    Check(StreamSites.StreamSiteOf("https://kick.com/xqc") == "Kick" && StreamSites.StreamSiteOf("https://www.kick.com/somechannel") == "Kick", "Kick channel pages");
+    Check(StreamSites.StreamSiteOf("https://kick.com/") == "" && StreamSites.StreamSiteOf("https://kick.com/categories") == "" && StreamSites.StreamSiteOf("https://kick.com/browse") == "", "Kick home and directory pages don't offer it");
+    Check(StreamSites.StreamSiteOf("https://kick.com/xqc/videos/0b1c2d") == "Kick" && StreamSites.StreamSiteOf("https://kick.com/xqc/clips/clip_01") == "Kick", "Kick VODs and clips");
+    Check(StreamSites.StreamSiteOf("https://www.twitch.tv/shroud") == "Twitch" && StreamSites.StreamSiteOf("https://www.twitch.tv/videos/123456") == "Twitch" && StreamSites.StreamSiteOf("https://www.twitch.tv/directory") == "", "Twitch");
+    Check(StreamSites.StreamSiteOf("https://rumble.com/v4abcd-some-title.html") == "Rumble" && StreamSites.StreamSiteOf("https://rumble.com/") == "", "Rumble");
+    Check(StreamSites.StreamSiteOf("https://x.com/user/status/123") == "X" && StreamSites.StreamSiteOf("https://twitter.com/i/broadcasts/1abc") == "X" && StreamSites.StreamSiteOf("https://x.com/home") == "", "X / Twitter");
+    Check(StreamSites.StreamSiteOf("https://www.tiktok.com/@name/live") == "TikTok" && StreamSites.StreamSiteOf("https://www.tiktok.com/@name/video/72") == "TikTok", "TikTok live and videos");
+    Check(StreamSites.StreamSiteOf("https://vimeo.com/76979871") == "Vimeo" && StreamSites.StreamSiteOf("https://www.dailymotion.com/video/x8abc") == "Dailymotion", "Vimeo and Dailymotion");
+    Check(StreamSites.StreamSiteOf("https://www.facebook.com/page/videos/123/") == "Facebook" && StreamSites.StreamSiteOf("https://www.facebook.com/") == "" && StreamSites.StreamSiteOf("https://www.facebook.com/marketplace") == "", "Facebook videos only");
+    Check(StreamSites.StreamSiteOf("https://www.instagram.com/name/live/") == "Instagram" && StreamSites.StreamSiteOf("https://www.instagram.com/reel/abc/") == "Instagram", "Instagram live and reels");
+    Check(StreamSites.StreamSiteOf("https://dlive.tv/someone") == "DLive" && StreamSites.StreamSiteOf("https://trovo.live/s/someone") == "Trovo", "DLive and Trovo");
+    Check(StreamSites.StreamSiteOf("https://notkick.com/xqc") == "" && StreamSites.StreamSiteOf("https://kick.com.evil.example/xqc") == "" && StreamSites.StreamSiteOf("file:///C:/kick.com/x") == "", "look-alike hosts don't match");
+    Check(!StreamSites.Offer("https://www.youtube.com/watch?v=abc", false, false) && StreamSites.Offer("https://www.youtube.com/watch?v=abc", true, false), "YouTube keeps its own rule (live / premiere / can't play)");
+    Check(StreamSites.Offer("https://kick.com/xqc", false, false), "Kick channel offers it straight away (no page script runs on Kick)");
+    Check(StreamSites.Offer("https://news.example/article", false, true) && !StreamSites.Offer("https://news.example/article", false, false), "any site offers it when a video fails to decode");
+    Check(!StreamSites.Offer("lean://newtab/", false, true), "never on internal pages");
+    Check(StreamSites.IsDecodeFailure(3) && StreamSites.IsDecodeFailure(4) && !StreamSites.IsDecodeFailure(2) && !StreamSites.IsDecodeFailure(1), "decode / not-supported errors count, network and abort don't");
+    Check(StreamSites.Sites.Length >= 25, "at least 25 streaming sites known (" + StreamSites.Sites.Length + ")");
+}
+
+Console.WriteLine("\n0.6.0: Job Alert counts test sends");
+{
+    var now = new DateTime(2026, 12, 17, 9, 0, 0);
+    var b = new Ntfy.Budget();
+    b.TryUse(now, false); b.TryUse(now, false);
+    Check(Ntfy.BudgetLabel(b, now, "Lean") == "2/250 sent from Lean today (tests included).", "label says sent from Lean today");
+    Check(Ntfy.BudgetLabel(b, now.AddDays(1), "Lean").StartsWith("0/250"), "label shows 0 on a new day");
+    Check(Ntfy.PhoneSetupHelp.Contains("Instant delivery") && Ntfy.PhoneSetupHelp.Contains("Unrestricted") && Ntfy.PhoneSetupHelp.Contains("Do Not Disturb"), "phone help covers Instant delivery, battery Unrestricted and Do Not Disturb");
+}
+
 Console.WriteLine("\nStandard edition contains no Totalmobile code");
 {
     var dir = Environment.GetEnvironmentVariable("LB_STANDARD_DIR") ?? "";
@@ -505,7 +577,7 @@ Console.WriteLine("\nStandard edition contains no Totalmobile code");
     {
         var bad = new[] { "totalmobile", "clouddialogs", "job alert", "jobalert", "total filters", "book appt" };
         var found = new List<string>();
-        foreach (var f in new[] { "LeanBrowser.exe", "LeanBrowser.Core.dll" })
+        foreach (var f in new[] { "LeanBrowser.exe", "LeanBrowser.Core.dll", "LeanBrowser.IeHost.exe" }.Where(x => File.Exists(Path.Combine(dir, x))))
         {
             var bytes = File.ReadAllBytes(Path.Combine(dir, f));
             var ascii = System.Text.Encoding.ASCII.GetString(bytes).ToLowerInvariant();

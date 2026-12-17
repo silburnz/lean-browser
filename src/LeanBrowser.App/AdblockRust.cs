@@ -3,7 +3,7 @@ using System.Text;
 
 namespace LeanBrowser.App;
 
-/// <summary>P/Invoke wrapper for lbadblock.dll: Brave's adblock-rust (0.13.7) built as a 32-bit Windows DLL (cdecl, UTF-8).
+/// <summary>P/Invoke wrapper for lbadblock.dll: Brave's adblock-rust (0.13.7) built as a 64-bit Windows DLL from 0.6.0 (x86_64-pc-windows-gnu; cdecl, UTF-8).
 /// adblock-rust's engine is not thread-safe, so every call takes the engine's lock.</summary>
 sealed class RustEngine : IDisposable
 {

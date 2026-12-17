@@ -1,73 +1,209 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using LeanBrowser.Core;
 using Microsoft.Win32;
 
 namespace LeanBrowser.App;
 
 /// <summary>
-/// IE mode, only for the Hikvision CCTV viewer: the Windows WebBrowser control (MSHTML) in this 32-bit process, so the
-/// 32-bit WebComponents ActiveX plugin can load. Deliberately bare: no ad blocking, no injected scripts, no private
-/// mode, no search, no history. Normal-tab features never touch it.
+/// IE mode, only for the Hikvision CCTV viewer. From 0.6.0 Lean Browser is 64-bit, but the Hikvision WebComponents ActiveX
+/// plugin is 32-bit, so the WebBrowser control (MSHTML) runs in a separate 32-bit helper, LeanBrowser.IeHost.exe. This tab
+/// starts the helper (it joins Lean Browser's job object, so it closes with the browser), shows the helper's window inside
+/// the tab (SetParent) and drives it over the helper's stdin/stdout. Deliberately bare, as before: no ad blocking, no
+/// injected scripts, no private mode. If the helper stops, the tab says so and Reload starts it again.
 /// </summary>
 sealed class IeTab : IBrowserTab
 {
-    readonly WebBrowser _web = new() { Dock = DockStyle.Fill, ScriptErrorsSuppressed = true, IsWebBrowserContextMenuEnabled = true };
-    public event EventHandler? StateChanged;
+    [DllImport("user32", SetLastError = true)] static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+    [DllImport("user32", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong32(IntPtr h, int i);
+    [DllImport("user32", EntryPoint = "SetWindowLongW")] static extern int SetWindowLong32(IntPtr h, int i, int v);
+    [DllImport("user32", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr64(IntPtr h, int i);
+    [DllImport("user32", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr64(IntPtr h, int i, IntPtr v);
+    [DllImport("user32")] static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hgt, bool repaint);
+    [DllImport("user32")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32")] static extern bool IsWindow(IntPtr h);
+    const int GWL_STYLE = -16; const long WS_CHILD = 0x40000000, WS_POPUP = 0x80000000, WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_CLIPCHILDREN = 0x02000000, WS_CLIPSIBLINGS = 0x04000000, WS_VISIBLE = 0x10000000;
 
+    public const string HelperExe = "LeanBrowser.IeHost.exe";
+    public static string HelperPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, HelperExe);
+
+    readonly Panel _panel = new() { Dock = DockStyle.Fill, BackColor = Color.White };
+    readonly Label _msg = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Text = "Starting IE mode...", ForeColor = Color.DimGray, BackColor = Color.White };
+    readonly Button _restart = new() { Text = "Reload", AutoSize = true, Visible = false, Anchor = AnchorStyles.None };
+    Process? _proc;
+    StreamWriter? _in;
+    IntPtr _hwnd;
+    string _url = "", _title = "", _pending = "";
+    bool _closing, _canBack, _canFwd;
+    DateTime _started;
+
+    public event EventHandler? StateChanged;
     /// <summary>Raised when the IE page tries to go to a site that must not run in IE mode (YouTube etc.): the form opens it in a Chromium tab.</summary>
     public event Action<string>? WantsChromium;
-    public IeFullscreen? Fullscreen { get; private set; }
     public event Action<bool>? FullscreenChanged;
-    string _lastTitle = "";
+    /// <summary>A tab shortcut typed while the IE page had the keyboard (Esc, Ctrl+T, Ctrl+W...).</summary>
+    public event Action<Keys>? KeyForwarded;
+    public bool FullscreenActive { get; private set; }
+    public int HelperPid { get; private set; }
 
     public IeTab()
     {
-        _web.DocumentTitleChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
-        _web.Navigated += (_, e) => { Diag.Log("ie", "navigated to " + (e.Url?.ToString() ?? "")); StateChanged?.Invoke(this, EventArgs.Empty); };
-        _web.DocumentCompleted += (_, e) => { Diag.Log("ie", "page loaded: " + (e.Url?.ToString() ?? "") + " (title: " + Title + ")"); StateChanged?.Invoke(this, EventArgs.Empty); };
-        _web.Navigating += (_, e) =>
-        {
-            var u = e.Url?.ToString() ?? "";
-            if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase) && LeanBrowser.Core.SiteRules.NeverIe(u)) { e.Cancel = true; Diag.Log("ie", "blocked a site that never runs in IE mode, opening it in a normal tab: " + u, DiagLevel.Warn); WantsChromium?.Invoke(u); }
-        };
-        _web.HandleCreated += (_, _) =>
-        {
-            if (Fullscreen != null) return;
-            Fullscreen = new IeFullscreen(_web);
-            Fullscreen.Entered += () => FullscreenChanged?.Invoke(true);
-            Fullscreen.Exited += () => FullscreenChanged?.Invoke(false);
-        };
-        _web.NewWindow += (s, e) => { /* keep CCTV popups inside IE mode: let MSHTML open its own window */ };
+        _panel.Controls.Add(_restart);
+        _panel.Controls.Add(_msg);
+        _restart.Click += (_, _) => { Diag.Log("ie", "IE helper: Reload pressed after it stopped"); Reload(); };
+        _panel.Resize += (_, _) => { Fit(); CenterRestart(); };
+        _panel.HandleCreated += (_, _) => { if (_hwnd != IntPtr.Zero && IsWindow(_hwnd)) Embed("panel handle recreated"); else Start(); };
+        // The form recreates its handle when it changes border style (IE plugin fullscreen). Save the helper window from being
+        // destroyed with the old handle: take it out first (hidden), then put it back in HandleCreated.
+        _panel.HandleDestroyed += (_, _) => { if (_hwnd != IntPtr.Zero && !_closing) { ShowWindow(_hwnd, 0); SetParent(_hwnd, IntPtr.Zero); } };
     }
 
-    public Control View => _web;
-    public string Url => _web.Url?.ToString() ?? "";
-    public string Title
+    void CenterRestart() { _restart.Left = Math.Max(0, (_panel.ClientSize.Width - _restart.Width) / 2); _restart.Top = Math.Max(0, _panel.ClientSize.Height / 2 + 30); }
+
+    void UI(Action a) { try { if (_panel.IsDisposed) return; if (_panel.InvokeRequired) _panel.BeginInvoke(a); else a(); } catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
+
+    void ShowMessage(string text, bool restart)
     {
-        get
+        _msg.Text = text; _msg.Visible = true; _restart.Visible = restart; CenterRestart();
+        if (restart) _restart.BringToFront();
+    }
+
+    void Start()
+    {
+        if (_closing || _proc != null) return;
+        if (!File.Exists(HelperPath))
         {
-            // MSHTML doesn't always raise DocumentTitleChanged (frames, plugin pages), so read the live title each time
-            string t = "";
-            try { t = _web.Document?.Title ?? ""; } catch { }
-            if (string.IsNullOrWhiteSpace(t)) try { t = _web.DocumentTitle; } catch { }
-            return string.IsNullOrWhiteSpace(t) ? Url : t;
+            Diag.Log("ie", "IE helper missing: " + HelperExe + " isn't next to LeanBrowser.exe", DiagLevel.Error);
+            ShowMessage("IE mode can't start: " + HelperExe + " is missing. Reinstall Lean Browser.", false);
+            return;
+        }
+        try
+        {
+            ShowMessage("Starting IE mode...", false);
+            var psi = new ProcessStartInfo(HelperPath, "--browser-pid " + Process.GetCurrentProcess().Id)
+            { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true, StandardOutputEncoding = new UTF8Encoding(false), WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory };
+            var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            p.OutputDataReceived += (_, e) => { if (e.Data != null) { var l = e.Data; UI(() => OnLine(l)); } };
+            p.Exited += (_, _) => UI(() => OnExited(p));
+            _started = DateTime.Now;
+            p.Start();
+            _proc = p; HelperPid = p.Id;
+            _in = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+            p.BeginOutputReadLine();
+            Diag.Log("ie", "IE helper started (32-bit " + HelperExe + ", pid " + p.Id + "; " + ProcessGroup.Adopt(p) + ")", DiagLevel.Ok);
+        }
+        catch (Exception ex)
+        {
+            _proc = null;
+            Diag.Log("ie", "IE helper failed to start: " + ex.GetType().Name + ": " + ex.Message, DiagLevel.Error);
+            ShowMessage("IE mode couldn't start: " + ex.Message, true);
         }
     }
-    /// <summary>Polled by the form's 1 s timer: raises StateChanged when the title/URL changed without an event.</summary>
-    string _lastUrl = "";
-    public void Poll()
+
+    void Send(string cmd, params string[] args)
     {
-        var now = Title + "|" + Url;
-        if (now != _lastTitle) { _lastTitle = now; StateChanged?.Invoke(this, EventArgs.Empty); }
-        // MSHTML doesn't reliably raise Navigated/DocumentCompleted for frames and plugin pages, so log page changes seen here
-        if (Url.Length > 0 && Url != _lastUrl) { _lastUrl = Url; Diag.Log("ie", "showing " + Url + " (title: " + Title + ")"); }
+        try { _in?.WriteLine(IeProtocol.Encode(cmd, args)); }
+        catch (Exception ex) { Diag.Log("ie", "IE helper didn't take '" + cmd + "': " + ex.Message, DiagLevel.Warn); }
     }
+
+    void OnLine(string line)
+    {
+        var (cmd, a) = IeProtocol.Decode(line);
+        string A(int i) => i < a.Length ? a[i] : "";
+        switch (cmd)
+        {
+            case "hwnd":
+                if (long.TryParse(A(0), out var h)) { _hwnd = new IntPtr(h); Embed("helper ready after " + (int)(DateTime.Now - _started).TotalMilliseconds + " ms"); }
+                break;
+            case "state":
+                _title = A(0); _url = A(1).Length > 0 ? A(1) : _url; _canBack = A(2) == "1"; _canFwd = A(3) == "1";
+                StateChanged?.Invoke(this, EventArgs.Empty);
+                break;
+            case "navigated": Diag.Log("ie", "navigated to " + A(0)); break;
+            case "loaded": Diag.Log("ie", "page loaded: " + A(0) + " (title: " + A(1) + ")"); break;
+            case "never":
+                Diag.Log("ie", "blocked a site that never runs in IE mode, opening it in a normal tab: " + A(0), DiagLevel.Warn);
+                WantsChromium?.Invoke(A(0));
+                break;
+            case "fs": FullscreenActive = A(0) == "1"; FullscreenChanged?.Invoke(FullscreenActive); break;
+            case "key": if (int.TryParse(A(0), out var k)) KeyForwarded?.Invoke((Keys)k); break;
+            case "log": AdLog.Ie(A(0)); break;
+        }
+    }
+
+    void Embed(string why)
+    {
+        if (_hwnd == IntPtr.Zero || _panel.IsDisposed || !_panel.IsHandleCreated) return;
+        long style = IntPtr.Size == 8 ? GetWindowLongPtr64(_hwnd, GWL_STYLE).ToInt64() : GetWindowLong32(_hwnd, GWL_STYLE);
+        style = (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VISIBLE;
+        if (IntPtr.Size == 8) SetWindowLongPtr64(_hwnd, GWL_STYLE, new IntPtr(style)); else SetWindowLong32(_hwnd, GWL_STYLE, unchecked((int)style));
+        var prev = SetParent(_hwnd, _panel.Handle);
+        int err = Marshal.GetLastWin32Error();
+        _msg.Visible = false; _restart.Visible = false;
+        Fit(); ShowWindow(_hwnd, 5 /*SW_SHOW*/);
+        Diag.Log("ie", "IE helper window shown in the tab (" + why + (prev == IntPtr.Zero && err != 0 ? ", SetParent error " + err : "") + ")", prev == IntPtr.Zero && err != 0 ? DiagLevel.Error : DiagLevel.Ok);
+        if (_pending.Length > 0) { var u = _pending; _pending = ""; Send("nav", u); }
+    }
+
+    void Fit()
+    {
+        if (_hwnd == IntPtr.Zero || _panel.IsDisposed) return;
+        MoveWindow(_hwnd, 0, 0, Math.Max(1, _panel.ClientSize.Width), Math.Max(1, _panel.ClientSize.Height), true);
+    }
+
+    void OnExited(Process p)
+    {
+        if (p != _proc) return;
+        int code = -1; try { code = p.ExitCode; } catch { }
+        _proc = null; _in = null; _hwnd = IntPtr.Zero; HelperPid = 0;
+        if (FullscreenActive) { FullscreenActive = false; FullscreenChanged?.Invoke(false); }
+        if (_closing) return;
+        Diag.Log("ie", "IE helper stopped unexpectedly (exit code " + code + " after " + (int)(DateTime.Now - _started).TotalSeconds + " s)", DiagLevel.Error);
+        ShowMessage("IE mode stopped (its 32-bit helper closed). Press Reload to start it again.", true);
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public Control View => _panel;
+    public string Url => _url;
+    public string Title => _title.Length > 0 ? _title : _url;
+    public bool CanGoBack => _canBack;
+    public bool CanGoForward => _canFwd;
+    public bool HelperRunning => _proc != null;
     public bool IsIeMode => true;
     public bool IsPrivate => false;
-    public void Navigate(string url) { if (LeanBrowser.Core.SiteRules.NeverIe(url)) { Diag.Log("ie", "refused to open in IE mode, using a normal tab: " + url, DiagLevel.Warn); WantsChromium?.Invoke(url); return; } _web.Navigate(url); }
-    public void GoBack() { if (_web.CanGoBack) _web.GoBack(); }
-    public void GoForward() { if (_web.CanGoForward) _web.GoForward(); }
-    public void Reload() => _web.Refresh(WebBrowserRefreshOption.Completely);
-    public void Close() { Diag.Log("ie", "IE tab closed"); Fullscreen?.Dispose(); _web.Dispose(); }
+
+    public void Navigate(string url)
+    {
+        if (SiteRules.NeverIe(url)) { Diag.Log("ie", "refused to open in IE mode, using a normal tab: " + url, DiagLevel.Warn); WantsChromium?.Invoke(url); return; }
+        _url = url;
+        if (_hwnd != IntPtr.Zero) Send("nav", url);
+        else { _pending = url; if (_proc == null && _panel.IsHandleCreated) Start(); }
+    }
+    public void GoBack() => Send("back");
+    public void GoForward() => Send("fwd");
+    public void Reload()
+    {
+        if (_proc == null) { _pending = _url; Start(); return; }
+        Send("reload");
+    }
+    public void RequestFullscreenExit() => Send("fsexit");
+    public void FitFullscreen(string why) { Fit(); Send("fsfit", why); }
+    public void FocusPage() { if (_hwnd != IntPtr.Zero) Send("focus"); }
+
+    public void Close()
+    {
+        _closing = true;
+        Diag.Log("ie", "IE tab closed");
+        var p = _proc;
+        if (p != null)
+        {
+            Send("quit");
+            try { if (!p.WaitForExit(1500)) { p.Kill(); Diag.Log("ie", "IE helper didn't close in 1.5 s, ended it", DiagLevel.Warn); } } catch { }
+        }
+        _proc = null; _hwnd = IntPtr.Zero;
+        _panel.Dispose();
+    }
 }
 
 /// <summary>Per-user (HKCU) IE zone setup for the CCTV site: Trusted Sites + ActiveX allowed in that zone only.</summary>

@@ -117,6 +117,17 @@ static class JobAlertService
     public static async Task<string> SendNtfy(Emergency? e, string kind)
     {
         if (!Ntfy.IsValidTopic(Settings.NtfyTopic)) return LastNtfyError = "Set a valid ntfy topic first (letters, digits, - and _).";
+        // Test sends count toward the same daily ntfy allowance as real alerts (ntfy.sh limits per sender, tests included).
+        if (kind == "test")
+        {
+            if (!Tracker.NtfyBudget.TryUse(DateTime.Now, reminder: false))
+            {
+                Diag.Log("jobalert", "ntfy test not sent: daily limit of " + Ntfy.DailyLimit + " reached", DiagLevel.Warn);
+                return LastNtfyError = "Not sent: today's limit of " + Ntfy.DailyLimit + " ntfy messages from Lean is used up (tests count too).";
+            }
+            Save();
+            Diag.Log("jobalert", "ntfy test counted: " + Tracker.NtfyBudget.Count + "/" + Ntfy.DailyLimit + " sent from Lean today");
+        }
         var (title, body, prio, tags) = Ntfy.BuildMessage(e, kind);
         var url = Settings.NtfyServer.TrimEnd('/') + "/" + Settings.NtfyTopic;
         try

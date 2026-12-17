@@ -3,6 +3,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
+!include "x64.nsh"
 
 !ifndef EDITION
   !define EDITION "Total"
@@ -43,6 +44,13 @@ UninstPage custom un.DataPage un.DataPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "${APPNAME} ${VER} is 64-bit and needs 64-bit Windows 10 or later."
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Function DesktopPage
   nsDialogs::Create 1018
   Pop $0
@@ -55,10 +63,10 @@ Function DesktopPage
 FunctionEnd
 
 !macro CloseRunning
-  nsExec::ExecToLog 'taskkill /IM LeanBrowser.exe'
+  nsExec::ExecToLog 'taskkill /IM LeanBrowser.exe /IM LeanBrowser.IeHost.exe'
   Pop $0
   Sleep 3000
-  nsExec::ExecToLog 'taskkill /F /IM LeanBrowser.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM LeanBrowser.exe /IM LeanBrowser.IeHost.exe /T'
   Pop $0
   Sleep 500
 !macroend

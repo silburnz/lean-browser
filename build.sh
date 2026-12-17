@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Full build: lbadblock (Brave adblock-rust) for Linux tests + 32-bit Windows, scriptlet resources, unit tests, app,
 # then release/LeanBrowser-<ver>/ (no pdb/xml, en-GB/en-US locales only) + 7z split into parts of 23,000,000 bytes (under 24,000,000) + update archive.
-# Needs: rustup with target i686-pc-windows-gnu, gcc-mingw-w64-i686, p7zip-full, node, dotnet.
+# Needs: rustup with target x86_64-pc-windows-gnu, gcc-mingw-w64-x86-64, p7zip-full, node, dotnet.
 set -euo pipefail
 cd "$(dirname "$0")"
 VER=0.4.0
@@ -10,8 +10,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 WORK=/workspace/lean-browser-work/res
 
 # 1. Brave's adblock-rust wrapper
-( cd native/lbadblock && cargo build --release && cargo build --release --target i686-pc-windows-gnu --lib )
-cp native/lbadblock/target/i686-pc-windows-gnu/release/lbadblock.dll src/LeanBrowser.App/native/lbadblock.dll
+# 0.6.0+: the app is 64-bit, so the Windows DLL is x86_64 (needs rustup target x86_64-pc-windows-gnu + gcc-mingw-w64-x86-64)
+( cd native/lbadblock && cargo build --release && cargo build --release --target x86_64-pc-windows-gnu --lib )
+cp native/lbadblock/target/x86_64-pc-windows-gnu/release/lbadblock.dll src/LeanBrowser.App/native64/lbadblock.dll
 
 # 2. Scriptlet + redirect resources (uBlock Origin + Brave), adblock-rust Resource JSON
 mkdir -p "$WORK"
@@ -27,9 +28,12 @@ node native/gen-resources.mjs "$WORK/uBlock" "$WORK/adblock-resources" src/LeanB
 ( cd src/LeanBrowser.App && dotnet build -c Release -v q -nologo )
 
 # 4. Package
-S=src/LeanBrowser.App/bin/Release/net48/win-x86
+S=src/LeanBrowser.App/bin/Release/net48/win-x64
 R=release/LeanBrowser-$VER
-rm -rf "$R" release/split/LeanBrowser-$VER.7z.* release/LeanBrowser-$VER-update*   # only this version's own outputs; older releases are left alone
+# never delete earlier outputs: anything already there for this version is moved to release-archive/ first
+for old in "$R" release/split/LeanBrowser-$VER.7z.* release/LeanBrowser-$VER-update*; do
+  [ -e "$old" ] || continue; A="release-archive/$VER/replaced-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$A"; mv "$old" "$A/"
+done
 mkdir -p "$R/locales" release/split
 ( cd "$S" && find . -type f ! -name '*.pdb' ! -name '*.xml' ! -path './locales/*' -print0 | xargs -0 -I{} cp --parents {} "$OLDPWD/$R/" )
 cp "$S/locales/en-GB.pak" "$S/locales/en-US.pak" "$R/locales/"

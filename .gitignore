@@ -5,3 +5,4 @@ dist/
 .vs/
 release/
 native/lbadblock/target/
+release-archive/

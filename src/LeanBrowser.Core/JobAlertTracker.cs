@@ -157,6 +157,20 @@ public static class Ntfy
         return sb.ToString();
     }
 
+    /// <summary>Phone setup steps shown next to the ntfy settings (Lean Browser Total and the Job Alert Chrome extension).</summary>
+    public const string PhoneSetupHelp =
+        "Phone alerts: 1) Install the ntfy app and subscribe to the topic below. " +
+        "2) In ntfy, open the topic's settings and turn on Instant delivery (otherwise alerts can arrive minutes late). " +
+        "3) In Android Settings > Apps > ntfy > Battery, choose Unrestricted so the phone doesn't put ntfy to sleep. " +
+        "4) Optional: allow ntfy through Do Not Disturb (Settings > Notifications > Do Not Disturb > Apps) so urgent alerts still sound, and turn on ntfy's 'keep alerting' option for urgent messages.";
+
+    /// <summary>"12/250 sent from Lean today (tests included)." Shows 0 once the day has changed.</summary>
+    public static string BudgetLabel(Budget b, DateTime now, string from)
+    {
+        int n = b.Day == now.ToString("yyyy-MM-dd") ? b.Count : 0;
+        return n + "/" + DailyLimit + " sent from " + from + " today (tests included).";
+    }
+
     public static (string Title, string Body, string Priority, string Tags) BuildMessage(Emergency? e, string kind)
     {
         if (kind == "test") return ("Job Alert test", "This is a test from Lean Browser. Phone alerts are working.", "urgent", "white_check_mark");

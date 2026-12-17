@@ -128,6 +128,19 @@ static class ProcessGroup
         }
     }
 
+    /// <summary>Makes sure a helper we started (the 32-bit IE mode host) is in our job, so it closes with the browser.
+    /// Children normally join automatically; this checks and assigns it if not. Returns a short status for the log.</summary>
+    public static string Adopt(System.Diagnostics.Process p)
+    {
+        try
+        {
+            if (!InJob) return "job object not active (" + Status + ")";
+            if (IsProcessInJob(p.Handle, _job, out var inJob) && inJob) return "in Lean Browser's job";
+            return AssignProcessToJobObject(_job, p.Handle) ? "added to Lean Browser's job" : "couldn't add to the job (" + Marshal.GetLastWin32Error() + ")";
+        }
+        catch (Exception ex) { return "job check failed: " + ex.Message; }
+    }
+
     /// <summary>Opens a file/folder with a Windows program (explorer, notepad) outside the job.</summary>
     public static void OpenOutsideJob(string exe, string args) => StartOutsideJob(exe, args);
 }

@@ -1,6 +1,6 @@
-# Lean Browser 0.5.1
+# Lean Browser 0.6.0
 
-StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 32-bit). It includes:
+StandingInRed Studios. A small Windows 10 browser built on embedded Chromium (CEF through CefSharp, 64-bit from 0.6.0). It includes:
 
 - tabs, bookmarks and private windows
 - a per-site ad and tracker Shield using Brave's adblock-rust engine, with scriptlets (blocks YouTube video ads)
@@ -19,6 +19,15 @@ This repository is **private** on GitHub. The Total edition contains Totalmobile
 
 ## Installers
 `installer/build-installers.sh 0.4.0` builds both editions and runs NSIS (`makensis`) to produce `release/installers/LeanBrowser-Setup-0.4.0.exe` and `LeanBrowserTotal-Setup-0.4.0.exe`. They are per-user (no admin), add Start menu shortcuts and an optional desktop shortcut, close a running Lean Browser before an in-place upgrade, offer "Launch now" at the end, and register an uninstaller that asks whether to keep or remove the user data (kept by default). No telemetry and no Microsoft components are added.
+
+## New in 0.6.0: 64-bit, crashed-tab page, link clicks, Play in player for streams
+- **64-bit.** LeanBrowser.exe, Chromium (CEF 158), lbadblock.dll and the bundled Visual C++ runtime are now x64. This is for the YouTube out-of-memory renderer crashes (code -536870904) that left white pages. The installers refuse to run on 32-bit Windows.
+- **IE mode runs in a 32-bit helper.** The Hikvision WebComponents plugin is 32-bit, so the IE tab's WebBrowser control (MSHTML) now runs in `LeanBrowser.IeHost.exe` (x86, installed next to LeanBrowser.exe). The IE tab starts it, puts it in Lean Browser's job object (it closes with the browser) and shows its window inside the tab. It talks to the browser over its stdin/stdout. Plugin fullscreen, Esc, F5 and tab shortcuts (Ctrl+T/W/Tab, Ctrl+Shift+T) still work while the camera page has the keyboard. IE11 emulation and Trusted Sites/ActiveX are per user (HKCU), as before. If the helper stops, the tab says so and **Reload** starts it again. All of this is logged under Diagnostics > ie and in ie.log.
+- **Crashed tab:** when a page's renderer stops (out of memory, killed, crashed), the tab reloads once by itself. If it crashes again within 2 minutes it shows a themed **This tab crashed** page with the reason and a **Reload** button, instead of a blank white page. Logged under Diagnostics > crash.
+- **Link clicks:** middle-click or Ctrl+click on a link opens it in a new **background** tab right next to the current one (several in a row stay in order). Ctrl+Shift+click opens it in the foreground. Links whose click the page itself swallows are caught by a small read-only script. Middle-click on a tab still closes it. Logged under Diagnostics > tabs.
+- **Play in player** (mpv + yt-dlp, downloaded on first use and SHA-256 checked) now shows on stream and video pages on Kick, Twitch, YouTube live/premieres, Rumble, Facebook and Instagram live/videos, X/Twitter, TikTok live, Vimeo, Dailymotion, DLive, Trovo, Bilibili, SOOP/AfreecaTV, Odysee, BitChute, Streamable, Reddit videos, Niconico and others, using yt-dlp's extractor list as the guide. It also shows on **any** page whose video or audio fails to decode (MediaError 3/4). Kick's live video is H.264, which this Chromium build can't decode, so mpv is how to watch it. The offer, the click and mpv's result (exit code, how long it ran) are logged under Diagnostics > player.
+- **Job Alert (Total):** the phone help now covers ntfy **Instant delivery**, the ntfy battery setting **Unrestricted**, and optionally letting ntfy through Do Not Disturb. **Send test** counts toward the daily allowance, and the counter reads "n/250 sent from Lean today (tests included)". The Job Alert Chrome extension 1.2.3 has the same help text and counter wording (it already counted test sends).
+- Build: `installer/build-installers.sh` moves any previous edition folder into `release-archive/<version>/` instead of deleting it.
 
 ## New in 0.5.1: per-tab volume and mute
 - **Where:** right-click a tab for **Mute tab / Unmute tab** and **Volume... (n%)**, or use Menu > **Volume & mute (this tab)**. The dialog has a 0-100% slider, a percentage box, **Mute this tab** and **Reset to 100%**. Changes apply straight away.
@@ -101,12 +110,12 @@ The unzipped size is about 310 MB. Most of that is Chromium itself: libcef.dll i
 - VP8/VP9/AV1 with Opus/Vorbis plays, and that includes YouTube.
 
 ## Build (on the Linux box)
-    ./build.sh      # adblock-rust DLL (i686-pc-windows-gnu) + Linux test build, resources, unit tests, app, release + 7z parts + update archive
-    # output: src/LeanBrowser.App/bin/Release/net48/win-x86/ and release/
+    ./build.sh      # adblock-rust DLL (x86_64-pc-windows-gnu) + Linux test build, resources, unit tests, app, release + 7z parts + update archive
+    # output: src/LeanBrowser.App/bin/Release/net48/win-x64/ (with the 32-bit LeanBrowser.IeHost.exe) and release/
     node tests/bundle-e2e.mjs <bundle.js>                          # Totalmobile features in headless Chrome
     node tests/adblock-e2e.mjs <lbadblock-cli> <lists> <resources> # Brave-engine fixtures (YouTube + generic)
     node tests/youtube-verify.mjs <lbadblock-cli> <lists> <resources> <watch url> [--off]  # live YouTube, with/without blocker
-Needs rustup (target i686-pc-windows-gnu), gcc-mingw-w64-i686, p7zip-full, node and the .NET SDK. `native/lbadblock` is the Rust wrapper; `native/gen-resources.mjs` builds the scriptlet resources from uBlock Origin + brave/adblock-resources.
+Needs rustup (target x86_64-pc-windows-gnu), gcc-mingw-w64-x86-64, p7zip-full, node and the .NET SDK. `native/lbadblock` is the Rust wrapper; `native/gen-resources.mjs` builds the scriptlet resources from uBlock Origin + brave/adblock-resources.
 
 ## Features
 ### Toolbar and tabs
@@ -167,7 +176,7 @@ Needs rustup (target i686-pc-windows-gnu), gcc-mingw-w64-i686, p7zip-full, node 
 - Picking one fills in Totalmobile's Filter dialog and presses its Apply button. It never presses anything else.
 
 ### Ad and tracker blocking (Shield), new in 0.3.0
-- **Engine:** Brave's own blocking engine, **adblock-rust 0.13.7**, built as a 32-bit Windows DLL (`lbadblock.dll`) with a small C wrapper.
+- **Engine:** Brave's own blocking engine, **adblock-rust 0.13.7**, built as a Windows DLL (`lbadblock.dll`; 32-bit up to 0.5.1, 64-bit from 0.6.0) with a small C wrapper.
   - The C# engine from 0.2.0 is kept only as a fallback in case the DLL won't load. The Shield menu then says "FALLBACK engine".
 - **Lists:** Brave's default list set, taken from Brave's own list catalog (Dec 2026). The Android- and iOS-only lists are left out.
   - **Brave Default Adblock Filters:**
@@ -196,7 +205,7 @@ Needs rustup (target i686-pc-windows-gnu), gcc-mingw-w64-i686, p7zip-full, node 
   - Feed and search ads weren't served to the test machine at all, so they're tested only against fixture pages.
 
 ### IE mode for the Hikvision CCTV viewer
-The IE tab is deliberately bare: an x86 MSHTML WebBrowser control in IE11 mode (FEATURE_BROWSER_EMULATION = 11001 for LeanBrowser.exe, in HKCU). None of the normal-tab features run in it: no ad blocking, Auto Refresh, Job Alert, Filters, private mode or search.
+The IE tab is deliberately bare: an x86 MSHTML WebBrowser control in IE11 mode, hosted from 0.6.0 in the 32-bit helper LeanBrowser.IeHost.exe and shown inside the tab (FEATURE_BROWSER_EMULATION = 11001 for LeanBrowser.IeHost.exe and LeanBrowser.exe, in HKCU). None of the normal-tab features run in it: no ad blocking, Auto Refresh, Job Alert, Filters, private mode or search.
 
 **One-time setup:**
 1. Open the NVR or camera address in a normal tab.
@@ -240,6 +249,7 @@ VPN > Manage VPN profiles... lets you save profiles, for example "Nord UK" or "M
 None of the providers publishes user numbers, so this "top 10" is the usual consumer list rather than a measured ranking.
 
 ## What has not been tested
+- **0.6.0 has not run on real Windows.** The 64-bit CEF window can't run under Wine on the build box (nor could the 32-bit one), so 64-bit Chromium, the crashed-tab page, background link tabs and Play in player on Kick/Twitch etc. were checked with unit tests, page-script tests in Playwright Chromium (link fallback and decode-error detection) and a clean build only. The 32-bit IE helper **was** run under Wine (win32 prefix, .NET 4.8, Wine Gecko) from a small 32-bit test harness standing in for the browser: it started, its window was embedded and resized inside the harness's panel, local pages loaded with title/URL/back state reported, a YouTube link was refused and handed back, a killed helper was detected and Reload restarted it, and closing the tab closed it. **The IE tab with the real Hikvision plugin, plugin fullscreen and keyboard focus across the two processes can only be verified by Neil on Windows.** If it doesn't work, Diagnostics > ie and ie.log will show where it stopped.
 - 0.5.0: the full CEF window can't run under Wine on the build box (it exits right after the first tab opens, and so does 0.4.0), so these were checked only with unit tests and a \`--ui-preview\` layout run under Wine: per-tab zoom, Ctrl+scroll, find, print/PDF, the new tab page, keyboard shortcuts, pinned tabs, session restore and the kick.com fixes. None of them has run in a real Windows CEF window yet.
 - **0.3.1 on the box:** LeanBrowser.exe was run under Wine 10 (.NET 4.8 installed with winetricks). The app starts, loads lbadblock.dll, downloads all 26 lists, builds the Brave engine (185,177 rules), shows the new tab strip and icon, restores IE tabs and hidden tabs, and the tab right-click menu opens inside the window. But **Chromium itself can't run under Wine here.** CEF 158 stops the process with a breakpoint as soon as the first browser is created, right after Wine reports an unsupported token-information call. So no YouTube page could be shown inside the real app on the box. Toolbar dropdowns also don't appear under Wine, even in 0.3.0, so that's a Wine issue. What did run against live YouTube in Chrome: the C# HtmlInjector over the real watch page (placed before the first script with YouTube's nonce, and ran under YouTube's real CSP); the engine harness (12 samples, no ad placements, no ad UI, no nag); and ryd.js (522.9k on the watch page, 23.3k on a Short, matching the API).
 - **0.3.0 has not run on real Windows.** 0.2.0 ran on Neil's PC; that's how the YouTube ads were found. The new parts haven't run inside the real app on Windows: loading lbadblock.dll from LeanBrowser.exe, the DevTools document-start hook in CefSharp, and the generic-hiding messages. What was tested on the box:

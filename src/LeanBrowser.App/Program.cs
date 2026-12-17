@@ -48,7 +48,7 @@ static class Program
         catch (Exception ex)
         {
             AppState.LogCrash(ex);
-            MessageBox.Show("The browser engine could not start:\n\n" + ex.Message + "\n\nIf this mentions a missing DLL, install the Microsoft Visual C++ 2015-2022 Redistributable (x86).",
+            MessageBox.Show("The browser engine could not start:\n\n" + ex.Message + "\n\nIf this mentions a missing DLL, install the Microsoft Visual C++ 2015-2022 Redistributable (x64).",
                 "Lean Browser", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -164,10 +164,13 @@ static class IeEmulation
     {
         try
         {
-            var exe = Path.GetFileName(Application.ExecutablePath);
-            Set("FEATURE_BROWSER_EMULATION", exe, 11001);
-            Set("FEATURE_GPU_RENDERING", exe, 1);
-            Set("FEATURE_ENABLE_CLIPCHILDREN_OPTIMIZATION", exe, 1);
+            // the IE tab runs in the 32-bit helper from 0.6.0; LeanBrowser.exe keeps its entry for older installs side by side
+            foreach (var exe in new[] { IeTab.HelperExe, Path.GetFileName(Application.ExecutablePath) })
+            {
+                Set("FEATURE_BROWSER_EMULATION", exe, 11001);
+                Set("FEATURE_GPU_RENDERING", exe, 1);
+                Set("FEATURE_ENABLE_CLIPCHILDREN_OPTIMIZATION", exe, 1);
+            }
         }
         catch { /* not fatal: the IE tab just renders in an older mode */ }
     }

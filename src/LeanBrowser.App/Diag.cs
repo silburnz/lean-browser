@@ -88,6 +88,7 @@ static class Diag
         try { sb.Append("Chromium ").Append(CefSharp.Cef.ChromiumVersion).Append(", CEF ").Append(CefSharp.Cef.CefVersion).Append("\r\n"); } catch { }
         try { sb.Append("Ad blocking: ").Append(AdBlock.Status).Append("\r\n"); } catch { }
         sb.Append("OS ").Append(Environment.OSVersion.VersionString).Append(", CLR ").Append(Environment.Version).Append(", ").Append(Environment.Is64BitProcess ? 64 : 32).Append("-bit\r\n");
+        try { var ih = IeTab.HelperPath; sb.Append("IE mode helper: ").Append(File.Exists(ih) ? IeTab.HelperExe + " present (32-bit, for the Hikvision plugin)" : IeTab.HelperExe + " MISSING").Append("; job object: ").Append(ProcessGroup.Status).Append("\r\n"); } catch { }
         try { if (TabAudioSummary != null) sb.Append("Tab audio (per tab, this session):\r\n").Append(TabAudioSummary()).Append("\r\n"); } catch (Exception ex) { sb.Append("Tab audio: unavailable (").Append(ex.Message).Append(")\r\n"); }
         sb.Append("Exported ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append(" (local time)\r\n");
         return sb.ToString();

@@ -9,7 +9,7 @@ using SharpCompress.Common;
 namespace LeanBrowser.App;
 
 /// <summary>Optional portable mpv + yt-dlp, downloaded on first use into %LOCALAPPDATA%\LeanBrowser\player and checked against
-/// the SHA-256 digests GitHub publishes for the release assets. Used for "Play in player" on YouTube live streams/premieres.</summary>
+/// the SHA-256 digests GitHub publishes for the release assets. Used for "Play in player" on streaming sites (Kick, Twitch, YouTube live, Rumble, X, TikTok, Vimeo...) and videos this browser can't decode.</summary>
 static class ExternalPlayer
 {
     public static string Dir { get { var d = Path.Combine(AppPaths.Root, "player"); Directory.CreateDirectory(d); return d; } }
@@ -111,7 +111,7 @@ static class ExternalPlayer
     }
 
     /// <summary>Opens a URL in its own mpv window. mpv uses yt-dlp (next to it / via --script-opts path) for YouTube.</summary>
-    public static void Play(string url, string title)
+    public static void Play(string url, string title, string site = "")
     {
         var psi = new System.Diagnostics.ProcessStartInfo(MpvExe) { UseShellExecute = false, WorkingDirectory = Dir };
         var args = new List<string>
@@ -127,9 +127,29 @@ static class ExternalPlayer
         System.Diagnostics.Process? p;
         try { Environment.SetEnvironmentVariable("PATH", Dir + ";" + (oldPath ?? "")); p = ProcessGroup.StartOutsideJob(MpvExe, psi.Arguments); }
         finally { Environment.SetEnvironmentVariable("PATH", oldPath); }
-        var host = Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : "?";
+        var host = site.Length > 0 ? site : Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : "?";
         Diag.Log("player", p != null ? "mpv started for " + host + " (own window, best quality up to 1080p)" : "mpv failed to start for " + host, p != null ? DiagLevel.Ok : DiagLevel.Error);
         if (p == null) throw new InvalidOperationException("mpv couldn't be started.");
+        WatchResult(p, host);
+    }
+
+    /// <summary>Logs how mpv finished: exit code 0 = played and closed normally, 2 = couldn't open the stream (yt-dlp/extractor or
+    /// network), 1/other = error; a quick exit usually means it never played.</summary>
+    static void WatchResult(System.Diagnostics.Process p, string host)
+    {
+        var started = DateTime.Now;
+        try
+        {
+            p.EnableRaisingEvents = true;
+            p.Exited += (_, _) =>
+            {
+                int code = -1; try { code = p.ExitCode; } catch { }
+                var secs = (int)(DateTime.Now - started).TotalSeconds;
+                var what = code == 0 ? "closed normally" : code == 2 ? "couldn't open the stream (yt-dlp found nothing playable, or the site refused)" : code == 4 ? "was closed (quit signal)" : "stopped with an error";
+                Diag.Log("player", "mpv for " + host + " " + what + " after " + secs + " s (exit code " + code + ")", code == 0 || code == 4 ? DiagLevel.Ok : DiagLevel.Warn);
+            };
+        }
+        catch (Exception ex) { Diag.Log("player", "can't follow mpv's result for " + host + ": " + ex.Message); }
     }
 
     static string Quote(string s) => "\"" + s.Replace("\"", "\\\"") + "\"";

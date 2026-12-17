@@ -7,15 +7,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- x86 on purpose: the Hikvision WebComponents ActiveX plugin is 32-bit and the IE tab hosts it in-process.
-         CEF ships an x86 build, so the Chromium tabs run 32-bit too. -->
-    <PlatformTarget>x86</PlatformTarget>
-    <Platforms>x86</Platforms>
-    <RuntimeIdentifier>win-x86</RuntimeIdentifier>
+    <!-- 64-bit from 0.6.0 (32-bit renderers ran out of memory on YouTube). The Hikvision WebComponents ActiveX plugin is
+         32-bit, so the IE tab runs in a separate 32-bit helper, LeanBrowser.IeHost.exe (src/LeanBrowser.IeHost). -->
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.5.1</Version>
+    <Version>0.6.0</Version>
     <ApplicationIcon>lean-browser.ico</ApplicationIcon>
     <Product>Lean Browser</Product>
     <AssemblyTitle Condition="'$(Edition)' != 'Standard'">Lean Browser Total</AssemblyTitle>
@@ -32,9 +32,11 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="CefSharp.WinForms" Version="158.0.70" />
     <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" AdditionalProperties="Edition=$(Edition)" />
+    <!-- 32-bit IE mode helper: built with the app and copied next to LeanBrowser.exe (not referenced as an assembly). -->
+    <ProjectReference Include="../LeanBrowser.IeHost/LeanBrowser.IeHost.csproj" AdditionalProperties="Edition=$(Edition)" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true" />
     <!-- Self-hosted CEF helpers: LeanBrowser.exe runs the subprocess entry point itself, so CefSharp.BrowserSubprocess.exe isn't needed. -->
     <Reference Include="CefSharp.BrowserSubprocess.Core">
-      <HintPath>$(NuGetPackageRoot)cefsharp.common/158.0.70/CefSharp/x86/CefSharp.BrowserSubprocess.Core.dll</HintPath>
+      <HintPath>$(NuGetPackageRoot)cefsharp.common/158.0.70/CefSharp/x64/CefSharp.BrowserSubprocess.Core.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="System.Web.Extensions" />
@@ -47,10 +49,17 @@
   <ItemGroup>
     <EmbeddedResource Include="inject/**/*.js;inject/**/*.css" />
     <EmbeddedResource Include="lean-browser.ico" LogicalName="LeanBrowser.App.lean-browser.ico" />
-    <!-- App-local Visual C++ runtime (x86) needed by CefSharp's C++/CLI layer, from Microsoft's vc_redist.x86.exe (redistributable). -->
-    <None Include="native/*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+    <!-- App-local Visual C++ runtime (x64) needed by CefSharp's C++/CLI layer, from Microsoft's vc_redist.x64.exe (redistributable),
+         and lbadblock.dll built for x86_64-pc-windows-gnu. native/ keeps the old 32-bit copies (not shipped from 0.6.0). -->
+    <None Include="native64/*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+    <None Include="native/SharpCompress.dll" CopyToOutputDirectory="PreserveNewest" Link="SharpCompress.dll" />
     <None Include="adblock/adblock-resources.json" CopyToOutputDirectory="PreserveNewest" Link="adblock-resources.json" />
   </ItemGroup>
+  <Target Name="CopyIeHost" AfterTargets="Build">
+    <PropertyGroup><IeHostDir>$(MSBuildThisFileDirectory)../LeanBrowser.IeHost/bin/$(Configuration)/net48/win-x86/</IeHostDir></PropertyGroup>
+    <Error Condition="!Exists('$(IeHostDir)LeanBrowser.IeHost.exe')" Text="The 32-bit IE mode helper wasn't built: $(IeHostDir)LeanBrowser.IeHost.exe" />
+    <Copy SourceFiles="$(IeHostDir)LeanBrowser.IeHost.exe;$(IeHostDir)LeanBrowser.IeHost.exe.config" DestinationFolder="$(OutDir)" SkipUnchangedFiles="false" />
+  </Target>
   <Target Name="DropCefSharpSubprocessExe" AfterTargets="Build">
     <Delete Files="$(OutDir)CefSharp.BrowserSubprocess.exe;$(OutDir)CefSharp.BrowserSubprocess.pdb" />
   </Target>

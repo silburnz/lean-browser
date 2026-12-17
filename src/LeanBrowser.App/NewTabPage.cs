@@ -19,16 +19,16 @@ static class NewTabPage
         public IResourceHandler Create(IBrowser browser, IFrame frame, string schemeName, IRequest request)
         {
             string html;
-            try { html = Build(); } catch (Exception ex) { html = "<html><body>New tab page error: " + WebUtility.HtmlEncode(ex.Message) + "</body></html>"; }
+            try { html = CrashedPage.IsCrashed(request.Url) ? CrashedPage.Build(request.Url) : Build(); } catch (Exception ex) { html = "<html><body>New tab page error: " + WebUtility.HtmlEncode(ex.Message) + "</body></html>"; }
             return ResourceHandler.FromString(html, Encoding.UTF8, false, "text/html");
         }
     }
     public static readonly ISchemeHandlerFactory HandlerFactory = new Factory();
 
-    public static void Register(CefSettings s) => s.RegisterScheme(new CefCustomScheme { SchemeName = Scheme, DomainName = "newtab", SchemeHandlerFactory = HandlerFactory, IsSecure = true, IsLocal = false, IsStandard = true });
+    public static void Register(CefSettings s) => s.RegisterScheme(new CefCustomScheme { SchemeName = Scheme, DomainName = "", SchemeHandlerFactory = HandlerFactory, IsSecure = true, IsLocal = false, IsStandard = true });
 
-    static string Css(Color c) => "rgb(" + c.R + "," + c.G + "," + c.B + ")";
-    static string H(string s) => WebUtility.HtmlEncode(s ?? "");
+    internal static string Css(Color c) => "rgb(" + c.R + "," + c.G + "," + c.B + ")";
+    internal static string H(string s) => WebUtility.HtmlEncode(s ?? "");
 
     static string Tile(string url, string title, string kind)
     {
@@ -74,6 +74,53 @@ static class NewTabPage
                   "var looksUrl=/^[a-z][a-z0-9+.-]*:\\/\\//i.test(q)||(/^[^\\s]+\\.[a-z]{2,}(\\/.*)?$/i.test(q)&&q.indexOf(' ')<0);" +
                   "location.href=looksUrl?(/^[a-z][a-z0-9+.-]*:\\/\\//i.test(q)?q:'https://'+q):'" + tmpl + "'.replace('{q}',encodeURIComponent(q));});</script>");
         sb.Append("</body></html>");
+        return sb.ToString();
+    }
+}
+
+/// <summary>"This tab crashed" page (lean://crashed/?u=...&amp;r=...), shown instead of a blank white page when a tab's renderer
+/// stops (e.g. out of memory). Reload is a plain link back to the page, so it works with no script bridge. Themed, static
+/// (no animation).</summary>
+static class CrashedPage
+{
+    public const string Prefix = "lean://crashed/";
+    public static bool IsCrashed(string? url) => (url ?? "").StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
+    public static string For(string url, string reason, bool autoTried) => Prefix + "?u=" + Uri.EscapeDataString(url) + "&r=" + Uri.EscapeDataString(reason) + (autoTried ? "&a=1" : "");
+
+    public static string Query(string url, string key)
+    {
+        int q = url.IndexOf('?'); if (q < 0) return "";
+        foreach (var part in url.Substring(q + 1).Split('&'))
+        {
+            int eq = part.IndexOf('='); if (eq < 0) continue;
+            if (part.Substring(0, eq) == key) try { return Uri.UnescapeDataString(part.Substring(eq + 1)); } catch { return ""; }
+        }
+        return "";
+    }
+
+    public static string OriginalUrl(string crashUrl) => Query(crashUrl, "u");
+
+    public static string Build(string crashUrl)
+    {
+        var p = Theme.Current;
+        var u = OriginalUrl(crashUrl);
+        if (!(u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || NewTabPage.IsNewTab(u))) u = NewTabPage.Url;
+        var reason = Query(crashUrl, "r");
+        bool auto = Query(crashUrl, "a") == "1";
+        string C(Color c) => NewTabPage.Css(c); string H(string s) => NewTabPage.H(s);
+        var sb = new StringBuilder();
+        sb.Append("<!doctype html><html><head><meta charset=\"utf-8\"><title>This tab crashed</title><style>");
+        sb.Append("html,body{margin:0;background:" + C(p.Window) + ";color:" + C(p.Text) + ";font:14px 'Segoe UI',system-ui,sans-serif}");
+        sb.Append(".wrap{max-width:640px;margin:0 auto;padding:72px 24px}h1{font-size:22px;font-weight:600;margin:0 0 12px;color:" + C(p.Header) + "}");
+        sb.Append("p{line-height:1.5;margin:0 0 12px}.dim{color:" + C(p.DimText) + ";font-size:12px;word-break:break-all}");
+        sb.Append("a.btn{display:inline-block;margin:10px 0 18px;padding:10px 22px;border-radius:8px;border:1px solid " + C(p.ButtonBorder) + ";background:" + C(p.Button) + ";color:" + C(p.Text) + ";text-decoration:none;font-weight:600}");
+        sb.Append("a.btn:hover{background:" + C(p.Hover) + "}</style></head><body><div class=\"wrap\">");
+        sb.Append("<h1>This tab crashed</h1>");
+        sb.Append("<p>" + H(reason.Length > 0 ? "Reason: " + reason + "." : "The page stopped working.") + "</p>");
+        if (auto) sb.Append("<p>Lean Browser already reloaded it once by itself, and it crashed again soon after, so it has stopped here instead of trying again.</p>");
+        sb.Append("<a class=\"btn\" id=\"reload\" href=\"" + H(u) + "\">Reload</a>");
+        sb.Append("<p class=\"dim\">" + H(u) + "</p>");
+        sb.Append("<p class=\"dim\">Details are in Menu &gt; Diagnostics (area: crash).</p></div></body></html>");
         return sb.ToString();
     }
 }

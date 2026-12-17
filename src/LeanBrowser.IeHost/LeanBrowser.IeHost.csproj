@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lean Browser's IE mode helper. 32-bit on purpose: the Hikvision WebComponents ActiveX plugin is 32-bit, while the browser
+       itself (CEF/Chromium) is 64-bit from 0.6.0. The browser starts this exe, keeps it in its job object, and shows its window
+       inside the IE tab (SetParent). It talks to the browser over stdin/stdout (LeanBrowser.Core.IeProtocol). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x86</PlatformTarget>
+    <Platforms>x86</Platforms>
+    <RuntimeIdentifier>win-x86</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AssemblyName>LeanBrowser.IeHost</AssemblyName>
+    <RootNamespace>LeanBrowser.App</RootNamespace>
+    <Version>0.6.0</Version>
+    <Company>StandingInRed Studios</Company>
+    <Product>Lean Browser</Product>
+    <AssemblyTitle>Lean Browser IE mode helper (32-bit)</AssemblyTitle>
+    <Description>Lean Browser IE mode helper: hosts the Windows WebBrowser control (MSHTML) for 32-bit ActiveX plugins</Description>
+    <ApplicationManifest>../LeanBrowser.App/app.manifest</ApplicationManifest>
+    <ApplicationIcon>../LeanBrowser.App/lean-browser.ico</ApplicationIcon>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <PropertyGroup>
+    <Edition Condition="'$(Edition)' == ''">Total</Edition>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <ProjectReference Include="../LeanBrowser.Core/LeanBrowser.Core.csproj" AdditionalProperties="Edition=$(Edition)" />
+  </ItemGroup>
+</Project>
