@@ -38,6 +38,30 @@ sealed class PreviewTab : IBrowserTab
     public event EventHandler? StateChanged;
 }
 
+/// <summary>Placeholder for a long-idle background tab that was put to sleep to free its Chromium renderer process and RAM.
+/// Clicking the tab wakes it immediately (fresh CefTab at the saved URL, restoring volume/mute and zoom).</summary>
+sealed class DiscardedTab : IBrowserTab
+{
+    readonly Panel _view = new() { Dock = DockStyle.Fill };
+    public DiscardedTab(string url, string title, TabAudio audio, int zoom)
+    {
+        Url = url; Title = string.IsNullOrWhiteSpace(title) ? url : title;
+        SavedAudio = audio.Copy(); SavedZoom = zoom; SleptAt = DateTime.Now;
+    }
+    public Control View => _view;
+    public string Url { get; private set; }
+    public string Title { get; }
+    public TabAudio SavedAudio { get; }
+    public int SavedZoom { get; }
+    public DateTime SleptAt { get; }
+    public bool IsIeMode => false;
+    public bool IsPrivate => false;
+    public void Navigate(string url) { Url = url; StateChanged?.Invoke(this, EventArgs.Empty); }
+    public void GoBack() { } public void GoForward() { } public void Reload() { }
+    public void Close() { _view.Dispose(); }
+    public event EventHandler? StateChanged;
+}
+
 /// <summary>Normal or private tab on embedded Chromium (CEF via CefSharp).</summary>
 sealed class CefTab : IBrowserTab
 {
@@ -177,7 +201,10 @@ sealed class CefTab : IBrowserTab
     public volatile string DecodeUrl = "";
     /// <summary>Show "Play in player": YouTube live/premiere/can't play, any page on a streaming site (Kick, Twitch, Rumble...),
     /// or any page whose video couldn't be decoded.</summary>
+    public DateTime LastActive { get; set; } = DateTime.Now;
+    public volatile string PlayerBarDismissedUrl = "";
     public bool LiveOffer => StreamSites.Offer(Url, YtLiveOffer, DecodeFailed);
+    public bool ShowPlayerBar => LiveOffer && !string.Equals(PlayerBarDismissedUrl, Url, StringComparison.Ordinal);
     /// <summary>What to hand mpv.</summary>
     public string PlayerUrl => DecodeFailed && DecodeUrl.Length > 0 ? DecodeUrl : YtLiveOffer && LiveUrl.Length > 0 ? LiveUrl : Url;
     /// <summary>Why the button shows, for the log and tooltip.</summary>
@@ -196,6 +223,13 @@ sealed class CefTab : IBrowserTab
     {
         try { _web.GetBrowserHost()?.WasHidden(hidden); Diag.Log("tabs", (hidden ? "hidden" : "shown") + " tab marked " + (hidden ? "hidden" : "visible") + " to the engine"); }
         catch (Exception ex) { Diag.Log("tabs", "couldn't mark tab visibility: " + ex.Message, DiagLevel.Warn); }
+    }
+
+    /// <summary>Tells Chromium when a tab is unselected so its compositor frees GPU/tile surfaces and throttles visual frames
+    /// without stopping audio or host-side Auto Refresh.</summary>
+    internal void SetBackground(bool background)
+    {
+        try { if (_web.IsBrowserInitialized) _web.GetBrowserHost()?.WasHidden(background); } catch { }
     }
 
     /// <summary>What a strict bot-protection site sees: UA, client-hint brands, webdriver, CefSharp globals, cookies. Read-only property reads.</summary>
@@ -247,10 +281,15 @@ sealed class CefTab : IBrowserTab
             if (!e.Frame.IsMain || !e.Url.StartsWith("http")) return;
             if (!AppState.Sites.IsBlockingEnabled(e.Url)) { Diag.Log("adblock", "Shield off for this site: " + e.Url); return; }
             var blocked = BlockedCount;
-            var t = new System.Threading.Timer(_ => Diag.Log("adblock", "page loaded " + e.Url + ": " + blocked + " request(s) blocked" +
-                (AbVia.Length > 0 ? ", " + AbScriptlets + " scriptlet(s) via " + AbVia + ", " + AbHide + " hide rule(s)" : ", page script not reported") +
-                (AbError.Length > 0 ? ", scriptlet error: " + AbError : "") + (YtAds >= 0 ? ", YouTube ad data left: " + YtAds : ""),
-                AbError.Length > 0 ? DiagLevel.Warn : DiagLevel.Info), null, 2500, System.Threading.Timeout.Infinite);
+            System.Threading.Timer? t = null;
+            t = new System.Threading.Timer(_ =>
+            {
+                Diag.Log("adblock", "page loaded " + e.Url + ": " + blocked + " request(s) blocked" +
+                    (AbVia.Length > 0 ? ", " + AbScriptlets + " scriptlet(s) via " + AbVia + ", " + AbHide + " hide rule(s)" : ", page script not reported") +
+                    (AbError.Length > 0 ? ", scriptlet error: " + AbError : "") + (YtAds >= 0 ? ", YouTube ad data left: " + YtAds : ""),
+                    AbError.Length > 0 ? DiagLevel.Warn : DiagLevel.Info);
+                lock (_diagTimers) { if (t != null) { _diagTimers.Remove(t); t.Dispose(); } }
+            }, null, 2500, System.Threading.Timeout.Infinite);
             lock (_diagTimers) { if (_diagTimers.Count > 20) { _diagTimers[0].Dispose(); _diagTimers.RemoveAt(0); } _diagTimers.Add(t); }
         };
         _web.DownloadHandler = CefSharp.Fluent.DownloadHandler.AskUser();
@@ -637,6 +676,12 @@ sealed class CefTab : IBrowserTab
     string _lastLink = ""; DateTime _lastLinkAt;
     /// <summary>Opens a link from this page in a new tab next to this one. The engine (OnBeforePopup) and the page fallback
     /// script (links whose click the page swallowed) can both report one click, so a repeat within 1.5 s is ignored.</summary>
+    internal void OpenLinkWindow(string url, string how) => UI(() =>
+    {
+        Diag.Log("tabs", "link opened in a new window (" + how + "): " + (IsPrivate ? "(private tab)" : url));
+        MainForm.OpenNewWindow(url, IsPrivate);
+    });
+
     internal void OpenLinkTab(string url, bool foreground, string how) => UI(() =>
     {
         if (url == _lastLink && (DateTime.Now - _lastLinkAt).TotalMilliseconds < 1500) { Diag.Log("tabs", "same link reported twice (" + how + "), opened once"); return; }
@@ -668,6 +713,31 @@ sealed class TabRequestHandler : RequestHandler
 
     protected override IResourceRequestHandler GetResourceRequestHandler(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request,
         bool isNavigation, bool isDownload, string requestInitiator, ref bool disableDefaultHandling) => _res;
+
+    /// <summary>Middle-click, Ctrl+click, Ctrl+Shift+click and Shift+click on normal links arrive here in CEF (not OnBeforePopup).</summary>
+    protected override bool OnOpenUrlFromTab(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, string targetUrl, WindowOpenDisposition targetDisposition, bool userGesture)
+    {
+        var kind = LinkOpenRules.For(targetDisposition.ToString(), userGesture, targetUrl);
+        switch (kind)
+        {
+            case LinkOpen.CurrentTab:
+                return false;
+            case LinkOpen.Cancel:
+                if (!string.IsNullOrEmpty(targetUrl)) Diag.Log("tabs", "blocked a non-click tab open (" + targetDisposition + ")");
+                return true;
+            case LinkOpen.Popup:
+                return false;
+            case LinkOpen.NewWindow:
+                _tab.OpenLinkWindow(targetUrl, "Shift+click or new-window link");
+                return true;
+            case LinkOpen.BackgroundTab:
+                _tab.OpenLinkTab(targetUrl, false, "middle-click or Ctrl+click");
+                return true;
+            default:
+                _tab.OpenLinkTab(targetUrl, true, targetDisposition == WindowOpenDisposition.NewForegroundTab ? "Ctrl+Shift+click or new-tab link" : "link (" + targetDisposition + ")");
+                return true;
+        }
+    }
 
     protected override bool OnBeforeBrowse(IWebBrowser chromiumWebBrowser, IBrowser browser, IFrame frame, IRequest request, bool userGesture, bool isRedirect)
     {
@@ -794,6 +864,9 @@ sealed class TabLifeSpanHandler : LifeSpanHandler
             case LinkOpen.Popup:
                 Diag.Log("compat", "popup window allowed (keeps opener) for " + (BotProtection.StrictSiteOf(_tab.Url).Length > 0 ? BotProtection.StrictSiteOf(_tab.Url) : "a site") + (_tab.IsPrivate ? " (private tab)" : ""));
                 return false;
+            case LinkOpen.NewWindow:
+                _tab.OpenLinkWindow(targetUrl, "Shift+click or new-window popup");
+                return true;
             case LinkOpen.BackgroundTab:
                 _tab.OpenLinkTab(targetUrl, false, "middle-click or Ctrl+click");
                 return true;

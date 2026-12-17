@@ -8,14 +8,19 @@ Unicode true
 !ifndef EDITION
   !define EDITION "Total"
 !endif
+!ifdef STAMP
+  !define VTAG "${VER}-${STAMP}"
+!else
+  !define VTAG "${VER}"
+!endif
 !if "${EDITION}" == "Standard"
   !define APPNAME "Lean Browser"
   !define DIRNAME "Lean Browser"
-  !define OUTNAME "LeanBrowser-Setup-${VER}.exe"
+  !define OUTNAME "LeanBrowser-Setup-${VTAG}.exe"
 !else
   !define APPNAME "Lean Browser Total"
   !define DIRNAME "Lean Browser Total"
-  !define OUTNAME "LeanBrowserTotal-Setup-${VER}.exe"
+  !define OUTNAME "LeanBrowserTotal-Setup-${VTAG}.exe"
 !endif
 !define DATADIR "LeanBrowser"
 

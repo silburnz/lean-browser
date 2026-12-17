@@ -15,7 +15,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser.IeHost</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.6.0</Version>
+    <Version>0.6.1</Version>
     <Company>StandingInRed Studios</Company>
     <Product>Lean Browser</Product>
     <AssemblyTitle>Lean Browser IE mode helper (32-bit)</AssemblyTitle>

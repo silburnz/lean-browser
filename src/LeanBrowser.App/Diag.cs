@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Reflection;
 using System.Text;
 
 namespace LeanBrowser.App;
@@ -11,6 +12,12 @@ static class Diag
     static RotatingLog? _log;
     public static readonly DiagStatus Status = new();
     public static string LogPath => Path.Combine(AppPaths.Root, "diagnostics.log");
+
+    static string Meta(string key) => typeof(Diag).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == key)?.Value ?? "";
+    public static string BuildStamp => Meta("BuildStamp");
+    public static string BuildTime => Meta("BuildTime");
+    public static string VersionShort { get { var v = typeof(Diag).Assembly.GetName().Version; return v == null ? "0.6.1" : $"{v.Major}.{v.Minor}.{v.Build}"; } }
+    public static string VersionLabel => BuildTime.Length > 0 ? $"{VersionShort} ({BuildTime})" : VersionShort;
 
     public static void Log(string area, string message, DiagLevel level = DiagLevel.Info)
     {
@@ -27,8 +34,7 @@ static class Diag
     {
         try
         {
-            var ver = typeof(Diag).Assembly.GetName().Version;
-            Log("startup", "Lean Browser " + ver + " starting" + (args.Contains("--private") ? " (private window)" : "") + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit process");
+            Log("startup", "Lean Browser " + VersionLabel + " starting" + (args.Contains("--private") ? " (private window)" : "") + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit process");
             Log("startup", "OS " + Environment.OSVersion.VersionString + ", .NET CLR " + Environment.Version + ", " + Environment.ProcessorCount + " CPUs");
             Log("startup", "paths: app " + AppDomain.CurrentDomain.BaseDirectory + ", data " + AppPaths.Root);
             Log("settings", "settings loaded: " + Count(AppPaths.Settings) + " setting(s), site rules " + AppState.Sites.All.Count + ", bookmarks " + AppState.Bookmarks.Items.Count +
@@ -84,10 +90,11 @@ static class Diag
     static string VersionInfo()
     {
         var sb = new StringBuilder();
-        sb.Append("Lean Browser ").Append(typeof(Diag).Assembly.GetName().Version).Append("\r\n");
+        sb.Append("Lean Browser ").Append(VersionLabel).Append("\r\n");
         try { sb.Append("Chromium ").Append(CefSharp.Cef.ChromiumVersion).Append(", CEF ").Append(CefSharp.Cef.CefVersion).Append("\r\n"); } catch { }
         try { sb.Append("Ad blocking: ").Append(AdBlock.Status).Append("\r\n"); } catch { }
         sb.Append("OS ").Append(Environment.OSVersion.VersionString).Append(", CLR ").Append(Environment.Version).Append(", ").Append(Environment.Is64BitProcess ? 64 : 32).Append("-bit\r\n");
+        try { sb.Append("Self-check: ").Append(StartupCheck.Summary).Append("\r\n"); } catch { }
         try { var ih = IeTab.HelperPath; sb.Append("IE mode helper: ").Append(File.Exists(ih) ? IeTab.HelperExe + " present (32-bit, for the Hikvision plugin)" : IeTab.HelperExe + " MISSING").Append("; job object: ").Append(ProcessGroup.Status).Append("\r\n"); } catch { }
         try { if (TabAudioSummary != null) sb.Append("Tab audio (per tab, this session):\r\n").Append(TabAudioSummary()).Append("\r\n"); } catch (Exception ex) { sb.Append("Tab audio: unavailable (").Append(ex.Message).Append(")\r\n"); }
         sb.Append("Exported ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append(" (local time)\r\n");

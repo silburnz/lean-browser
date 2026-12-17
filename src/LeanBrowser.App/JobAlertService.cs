@@ -29,7 +29,7 @@ static class JobAlertService
         Diag.Log("jobalert", "started: tray icon shown, desktop notifications " + (Settings.DesktopNotifications ? "on" : "off") + ", ntfy phone alerts " + (Settings.NtfyEnabled ? "on" : "off"));
         _tray.BalloonTipClicked += (_, _) => AppState.Windows.FirstOrDefault()?.ShowJobAlerts();
         _tray.DoubleClick += (_, _) => AppState.Windows.FirstOrDefault()?.ShowJobAlerts();
-        Timer.Tick += (_, _) => Handle(Tracker.Tick(DateTime.Now));
+        Timer.Tick += (_, _) => { if (Tracker.ActiveCount > 0) Handle(Tracker.Tick(DateTime.Now)); };
         Timer.Start();
     }
 

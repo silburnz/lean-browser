@@ -53,6 +53,10 @@ static class AppState
     public static bool ShowNewTabPage { get => Settings.GetBool("ntp.enabled", true); set { Settings.Set("ntp.enabled", value); SaveSettings(); } }
     public static bool BookmarksBar { get => Settings.GetBool("bm.bar", true); set { Settings.Set("bm.bar", value); SaveSettings(); } }
     public static bool PageScriptsEnabled { get => Settings.GetBool("tm.enabled", true); set { Settings.Set("tm.enabled", value); SaveSettings(); } }
+    /// <summary>Minutes an idle background tab waits before sleeping (freeing its renderer RAM). 0 = off.</summary>
+    public static int TabSleepMinutes { get => TabSleepPolicy.ClampMinutes(Settings.GetInt("perf.tabSleepMinutes", TabSleepPolicy.DefaultIdleMinutes)); set { Settings.Set("perf.tabSleepMinutes", TabSleepPolicy.ClampMinutes(value).ToString()); SaveSettings(); } }
+    /// <summary>Chromium renderer process cap (0 = Chromium default). Takes effect on next start.</summary>
+    public static int RendererLimit { get => Math.Max(0, Math.Min(32, Settings.GetInt("perf.rendererLimit", 8))); set { Settings.Set("perf.rendererLimit", Math.Max(0, Math.Min(32, value)).ToString()); SaveSettings(); } }
 
     /// <summary>Runs an action on every tab of every window (UI thread).</summary>
     public static IEnumerable<CefTab> AllCefTabs() => Windows.SelectMany(w => w.CefTabs);
@@ -79,7 +83,7 @@ static class PrivateSession
         {
             _ctx = new RequestContext(new RequestContextSettings { CachePath = "", PersistSessionCookies = false });
             CefSetup.ApplyPrivacyPreferences(_ctx);
-            _ctx.RegisterSchemeHandlerFactory(NewTabPage.Scheme, "newtab", NewTabPage.HandlerFactory); // new tab page in private tabs too
+            _ctx.RegisterSchemeHandlerFactory(NewTabPage.Scheme, "", NewTabPage.HandlerFactory); // new tab page in private tabs too
         }
         _refs++;
         return _ctx;

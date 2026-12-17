@@ -20,7 +20,7 @@ sealed class DiagnosticsForm : Form
     public DiagnosticsForm(bool exportNow = false)
     {
         Load += (_, _) => Theme.Register(this);
-        Text = "Lean Browser - Diagnostics";
+        Text = "Lean Browser " + Diag.VersionLabel + " - Diagnostics";
         try { Icon = AppIcon.Get(); } catch { }
         Width = 1000; Height = 680; MinimumSize = new Size(640, 420);
         StartPosition = FormStartPosition.CenterParent;

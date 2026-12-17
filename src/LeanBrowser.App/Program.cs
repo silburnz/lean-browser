@@ -16,6 +16,7 @@ static class Program
         Diag.Startup(args);
         DiagnosticsOnly = args.Contains("--diagnostics");
         ProcessGroup.Setup();
+        StartupCheck.Run();
         if (DiagnosticsOnly)
         {
             // test hook: opens only the Diagnostics window (no CEF), used to check it under Wine on the build box
@@ -103,13 +104,20 @@ static class CefSetup
             "disable-background-networking", "disable-component-update", "disable-domain-reliability", "disable-sync",
             "no-pings", "no-first-run", "no-default-browser-check", "disable-client-side-phishing-detection",
             "disable-breakpad", "disable-crash-reporter", "disable-spell-checking", "safebrowsing-disable-auto-update",
-            "disable-default-apps", "disable-extensions",
+            "disable-default-apps", "disable-extensions", "disable-speech-api", "disable-speech-synthesis-api", "disable-notifications",
             // 0.4.0: Chromium's background throttling is left ON (it was disabled up to 0.3.x) so hidden/background tabs use less CPU.
             // Auto Refresh's countdown runs on the host side (WinForms timer), so it isn't affected.
         }) s.CefCommandLineArgs[a] = "1";
         s.CefCommandLineArgs["disable-features"] = "OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,Translate,AutofillServerCommunication," +
             "CertificateTransparencyComponentUpdater,SafeBrowsingEnhancedProtection,SpellcheckService,IntensiveWakeUpThrottling,InterestFeedContentSuggestions,PrivacySandboxSettings4";
         s.CefCommandLineArgs["autoplay-policy"] = "no-user-gesture-required";
+        // 0.6.1 memory & CPU optimisations: BackForwardCache, bounded caches, optional renderer cap (keep IntensiveWakeUpThrottling off so background Job Alert timers stay prompt).
+        s.CefCommandLineArgs["enable-features"] = "BackForwardCache";
+        s.CefCommandLineArgs["disk-cache-size"] = "268435456";   // 256 MB cap
+        s.CefCommandLineArgs["media-cache-size"] = "134217728";  // 128 MB cap
+        int rlim = AppState.RendererLimit;
+        if (rlim > 0) s.CefCommandLineArgs["renderer-process-limit"] = rlim.ToString();
+        Diag.Log("perf", "CEF optimisations: BackForwardCache=on, disk-cache=256MB, media-cache=128MB, renderer-process-limit=" + (rlim > 0 ? rlim.ToString() : "default") + ", tab-sleep=" + (AppState.TabSleepMinutes > 0 ? AppState.TabSleepMinutes + "m" : "off"));
         // Test hook (used to run the app under Wine on the build box): extra Chromium switches, e.g. "disable-gpu;in-process-gpu".
         foreach (var a in (Environment.GetEnvironmentVariable("LEANBROWSER_CEF_ARGS") ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
         { var kv = a.Split(new[] { '=' }, 2); s.CefCommandLineArgs[kv[0].Trim()] = kv.Length > 1 ? kv[1] : "1"; }

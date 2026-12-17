@@ -563,6 +563,66 @@ Console.WriteLine("\n0.6.0: Job Alert counts test sends");
     Check(Ntfy.PhoneSetupHelp.Contains("Instant delivery") && Ntfy.PhoneSetupHelp.Contains("Unrestricted") && Ntfy.PhoneSetupHelp.Contains("Do Not Disturb"), "phone help covers Instant delivery, battery Unrestricted and Do Not Disturb");
 }
 
+Console.WriteLine("\n0.6.1: OnOpenUrlFromTab dispositions");
+{
+    Check(LinkOpenRules.For("CurrentTab", true, "https://a.example/") == LinkOpen.CurrentTab, "CurrentTab lets normal navigation proceed");
+    Check(LinkOpenRules.For("NewWindow", true, "https://a.example/") == LinkOpen.NewWindow, "NewWindow opens a new window");
+    Check(LinkOpenRules.For("NewBackgroundTab", true, "https://a.example/") == LinkOpen.BackgroundTab, "NewBackgroundTab opens background tab");
+    Check(LinkOpenRules.For("NewForegroundTab", true, "https://a.example/") == LinkOpen.ForegroundTab, "NewForegroundTab opens foreground tab");
+}
+
+Console.WriteLine("\n0.6.1: idle tab sleeping safety");
+{
+    var now = new DateTime(2026, 12, 17, 22, 45, 0);
+    TabSleepInfo Idle(Action<TabSleepInfo>? tweak = null)
+    {
+        var t = new TabSleepInfo { Url = "https://www.youtube.com/watch?v=abc", LastActive = now.AddMinutes(-45) };
+        tweak?.Invoke(t);
+        return t;
+    }
+    Check(TabSleepPolicy.ShouldAutoSleep(Idle(), now, 30, out var why) && why.Contains("45 min"), "long-idle normal background web tab sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.LastActive = now.AddMinutes(-10)), now, 30, out _), "recently used background tab stays awake");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(), now, 0, out _), "sleeping disabled when threshold is 0");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsSelected = true), now, 30, out _), "active tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsPinned = true), now, 30, out _), "pinned tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsHidden = true), now, 30, out _), "hidden tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsProtectedSite = true), now, 30, out _), "Totalmobile tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.AutoRefreshRunning = true), now, 30, out _), "Auto Refresh tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.AudioPlaying = true), now, 30, out _), "audio-playing tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsIeMode = true), now, 30, out _), "IE mode tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsPrivate = true), now, 30, out _), "private tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.IsLoading = true), now, 30, out _), "loading tab NEVER sleeps");
+    Check(!TabSleepPolicy.ShouldAutoSleep(Idle(t => t.Url = "lean://newtab/"), now, 30, out _), "internal page NEVER sleeps");
+    Check(TabSleepPolicy.CanSleepManually(Idle()) && !TabSleepPolicy.CanSleepManually(Idle(t => t.IsProtectedSite = true)), "manual sleep obeys the same safety guards");
+    Check(TabSleepPolicy.ClampMinutes(-5) == 0 && TabSleepPolicy.ClampMinutes(2) == 5 && TabSleepPolicy.ClampMinutes(999) == 240, "idle minutes clamped safely");
+}
+
+Console.WriteLine("\n0.6.1: adblock hot-path zero-allocation check");
+{
+    var so = Path.Combine(AppContext.BaseDirectory, "lbadblock.dll");
+    if (!File.Exists(so)) Console.WriteLine("  skip (no lbadblock.dll/so in test output)");
+    else
+    {
+        using var eng = LeanBrowser.App.RustEngine.FromLists("||ads.example.com^\n||tracker.example.net^\n");
+        // warm up buffers once
+        _ = eng.ShouldBlock("https://ads.example.com/banner.js", "https://news.example.com/", "script");
+        _ = eng.ShouldBlock("https://cdn.example.com/app.js", "https://news.example.com/", "script");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        int blocked = 0;
+        for (int i = 0; i < 10000; i++)
+        {
+            if (eng.ShouldBlock("https://ads.example.com/banner.js", "https://news.example.com/", "script") == 1) blocked++;
+            if (eng.ShouldBlock("https://cdn.example.com/app.js", "https://news.example.com/", "script") == 1) blocked++;
+        }
+        sw.Stop();
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        long delta = allocAfter - allocBefore;
+        Console.WriteLine($"  20,000 ShouldBlock calls: {sw.ElapsedMilliseconds} ms, allocated {delta} bytes");
+        Check(blocked == 10000 && delta == 0, "20,000 adblock ShouldBlock checks allocate 0 managed bytes (was ~120,000 byte[] allocs)");
+    }
+}
+
 Console.WriteLine("\nStandard edition contains no Totalmobile code");
 {
     var dir = Environment.GetEnvironmentVariable("LB_STANDARD_DIR") ?? "";

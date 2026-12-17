@@ -39,6 +39,8 @@ sealed class MainForm : Form
     readonly ToolStripButton _playInPlayer = new("Play in player") { Visible = false, ToolTipText = "Open this stream or video in mpv (downloaded on first use)" };
     readonly ToolStripDropDownButton _pw = new("Sign in") { ToolTipText = "Passwords: sign in with your Windows account to unlock saved logins" };
     readonly SaveLoginBar _saveBar = new();
+    readonly PlayerBar _playerBar = new();
+    DateTime _lastSleepSweep = DateTime.Now;
     readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
 
     IEnumerable<BrowserPage> AllPages => _strip.Pages.Concat(_hidden);
@@ -50,7 +52,7 @@ sealed class MainForm : Form
     public MainForm(bool isPrivate)
     {
         _isPrivateWindow = isPrivate;
-        Text = isPrivate ? "Lean Browser - Private" : "Lean Browser";
+        Text = (isPrivate ? "Lean Browser - Private " : "Lean Browser ") + Diag.VersionLabel;
         Width = 1320; Height = 900; StartPosition = FormStartPosition.WindowsDefaultLocation; KeyPreview = true;
         _strip.PrivateWindow = isPrivate;
 
@@ -109,6 +111,7 @@ sealed class MainForm : Form
         _strip.Look = LookOf;
         _strip.SelectRequested += SelectPage;
         _strip.CloseRequested += CloseTab;
+        _strip.DuplicateRequested += p => DuplicateTab(p, select: false, how: "middle-click on tab");
         _strip.NewTabRequested += () => OpenTab(NewTabUrl);
         _strip.MenuRequested += ShowTabMenu;
         _strip.HiddenMenuRequested += pt => ShowListMenu(pt, hiddenOnly: true);
@@ -124,15 +127,21 @@ sealed class MainForm : Form
         Resize += (_, _) => { FitAddress(); _strip.Invalidate(); _hiddenHost.Size = _content.ClientSize; LayoutImmersive(); };
         _uiTimer.Tick += (_, _) => UpdateLive();
         _playInPlayer.Click += async (_, _) => await PlayInPlayerAsync();
+        _playerBar.PlayRequested += async () => await PlayInPlayerAsync();
+        _playerBar.DismissRequested += () =>
+        {
+            if (Current is CefTab pt) { pt.PlayerBarDismissedUrl = pt.Url; Diag.Log("player", "Play in player bar dismissed on " + (pt.IsPrivate ? "a private tab" : HostPatterns.HostOf(pt.Url))); }
+            _playerBar.Visible = false;
+        };
         _uiTimer.Start();
 
         _bmBar.Visible = AppState.BookmarksBar;
         // docking: the last control added sits at the very top
-        _pageArea.Controls.Add(_content); _pageArea.Controls.Add(_saveBar); _pageArea.Controls.Add(_find);
+        _pageArea.Controls.Add(_content); _pageArea.Controls.Add(_playerBar); _pageArea.Controls.Add(_saveBar); _pageArea.Controls.Add(_find);
         Controls.Add(_hiddenHost); Controls.Add(_pageArea); Controls.Add(_bmBar); Controls.Add(_nav); Controls.Add(_strip); Controls.Add(_statusBar);
         // explicit docking order, top to bottom: tab strip, toolbar, bookmarks bar, then the page area (find bar, save bar, page)
         Controls.SetChildIndex(_pageArea, 0); Controls.SetChildIndex(_statusBar, 1); Controls.SetChildIndex(_bmBar, 2); Controls.SetChildIndex(_nav, 3); Controls.SetChildIndex(_strip, 4);
-        _pageArea.Controls.SetChildIndex(_content, 0); _pageArea.Controls.SetChildIndex(_saveBar, 1); _pageArea.Controls.SetChildIndex(_find, 2);
+        _pageArea.Controls.SetChildIndex(_content, 0); _pageArea.Controls.SetChildIndex(_playerBar, 1); _pageArea.Controls.SetChildIndex(_saveBar, 2); _pageArea.Controls.SetChildIndex(_find, 3);
         AppState.Windows.Add(this);
         Diag.TabAudioSummary ??= AudioSummaryAll;
         FormClosing += OnClosing;
@@ -247,7 +256,7 @@ sealed class MainForm : Form
         {
             // background tab: lay it out at full size and create its browser now so the page loads while hidden
             page.Bounds = _content.ClientRectangle;
-            try { _ = tab.View.Handle; } catch (Exception ex) { Diag.Log("tabs", "background tab couldn't start yet: " + ex.Message, DiagLevel.Warn); }
+            try { _ = tab.View.Handle; if (tab is CefTab bc) bc.SetBackground(true); } catch (Exception ex) { Diag.Log("tabs", "background tab couldn't start yet: " + ex.Message, DiagLevel.Warn); }
             _strip.Invalidate();
         }
         SetLabel(page);
@@ -284,10 +293,15 @@ sealed class MainForm : Form
         if (_immersive && _strip.Selected != page) ExitImmersive();
         var old = _strip.Selected;
         if (page != _linkOpener) { _linkOpener = null; _linkRun = 0; } // switching tabs ends a run of link tabs
+        if (page.Tag is DiscardedTab dt) WakeTab(page, dt);
         _strip.Selected = page;
         page.Visible = true; page.BringToFront();
-        if (old != null && old != page && _strip.Pages.Contains(old)) old.Visible = false;
-        if (page.Tag is CefTab ct) ct.ApplyZoom(); // zoom is per tab; Chromium keeps it per site, so re-apply on select
+        if (old != null && old != page && _strip.Pages.Contains(old))
+        {
+            old.Visible = false;
+            if (old.Tag is CefTab oldC) { oldC.LastActive = DateTime.Now; oldC.SetBackground(true); }
+        }
+        if (page.Tag is CefTab ct) { ct.LastActive = DateTime.Now; ct.SetBackground(false); ct.ApplyZoom(); } // zoom is per tab; Chromium keeps it per site, so re-apply on select
         if (_find.Visible) { if (old?.Tag is CefTab oc) oc.StopFind(); if (page.Tag is CefTab nc && _find.Text2.Length > 0) nc.Find(_find.Text2, true, false, false); }
         _strip.Invalidate();
         UpdateChrome();
@@ -298,7 +312,7 @@ sealed class MainForm : Form
         if (p.Tag is not IBrowserTab t) return new TabLook("", false, false, false);
         var title = NewTabPage.IsNewTab(t.Url) ? "New tab" : t.Title;
         int audio = t is CefTab ca ? ca.Audio.Icon(ca.AudioPlaying) : 0;
-        return new TabLook(title.Length > 0 ? title : (t.IsPrivate ? "Private" : "New tab"), t.IsPrivate, t.IsIeMode, t is CefTab c && c.IsLoading, audio);
+        return new TabLook(title.Length > 0 ? title : (t.IsPrivate ? "Private" : "New tab"), t.IsPrivate, t.IsIeMode, t is CefTab c && c.IsLoading, audio, t is DiscardedTab);
     }
 
     void SetLabel(BrowserPage page)
@@ -502,7 +516,7 @@ sealed class MainForm : Form
     {
         if (Current is not CefTab && !Program.UiPreview) { MessageBox.Show(this, "Find in page isn't available in IE mode.", "Find"); return; }
         Diag.Log("find", "find bar opened");
-        _find.ApplyTheme();
+        _find.ApplyTheme(); _playerBar.ApplyTheme();
         _find.Open();
     }
 
@@ -554,7 +568,7 @@ sealed class MainForm : Form
         _shield.Text = !cef ? "Shield: n/a" : AppState.Sites.IsBlockingEnabled(c.Url) ? "Shield: On" : "Shield: Off";
         _ie.Enabled = !_isPrivateWindow && !c.IsPrivate;
         _ie.ToolTipText = _ie.Enabled ? "Open this site in IE mode for the Hikvision plugin" : "IE mode isn't available for private tabs (MSHTML shares the normal Windows cookie store).";
-        Text = (NewTabPage.IsNewTab(c.Url) ? "New tab" : c.Title) + (_isPrivateWindow ? " - Lean Browser (Private)" : " - Lean Browser");
+        Text = (NewTabPage.IsNewTab(c.Url) ? "New tab" : c.Title) + (_isPrivateWindow ? " - Lean Browser (Private) " : " - Lean Browser ") + Diag.VersionLabel;
         UpdateZoomButton();
         UpdateLive();
     }
@@ -577,7 +591,7 @@ sealed class MainForm : Form
         }
         _status.ForeColor = _blocked.ForeColor = _isPrivateWindow ? Color.White : p.Text;
         _address.BackColor = p.Input; _address.ForeColor = p.InputText;
-        _find.ApplyTheme();
+        _find.ApplyTheme(); _playerBar.ApplyTheme();
 #if !STANDARD
         OnAlertsChanged(null, EventArgs.Empty);
 #endif
@@ -624,15 +638,28 @@ sealed class MainForm : Form
                 if (key != _lastPlayerOffer) { _lastPlayerOffer = key; Diag.Log("player", "Play in player offered: " + pt.PlayerReason + " on " + (pt.IsPrivate ? "a private tab" : HostPatterns.HostOf(pt.Url))); }
             }
         }
-        if (liveNow && Current is CefTab tt) _playInPlayer.ToolTipText = "Open this in mpv, its own player window (" + tt.PlayerReason + "). mpv and yt-dlp are downloaded on first use.";
+        if (liveNow && Current is CefTab tt)
+        {
+            var tip = "Open this in mpv, its own player window (" + tt.PlayerReason + "). mpv and yt-dlp are downloaded on first use.";
+            if (_playInPlayer.ToolTipText != tip) _playInPlayer.ToolTipText = tip;
+        }
+        bool barNow = !_immersive && Current is CefTab bt && bt.ShowPlayerBar;
+        if (barNow && Current is CefTab bt2) _playerBar.ShowFor(bt2.PlayerReason);
+        else if (_playerBar.Visible) _playerBar.Visible = false;
+        static void Set(ToolStripItem item, string text) { if (item.Text != text) item.Text = text; }
         if (Current is CefTab t)
         {
             var a = t.AutoRefresh;
-            _autoRefresh.Text = a.Running ? $"\u21bb {(int)a.Remaining.TotalMinutes}:{a.Remaining.Seconds:00}" + (a.Problem ? " !" : "") : "Auto refresh";
-            _blocked.Text = AppState.Sites.IsBlockingEnabled(t.Url) ? $"Blocked on this page: {t.BlockedCount}" : "Shield off for this site";
-            _status.Text = a.Running ? "Auto refresh: " + a.Status : (t.IsPrivate ? "Private tab: no history, cookies or storage are kept after the last private tab closes." : AdBlock.Status);
+            Set(_autoRefresh, a.Running ? $"\u21bb {(int)a.Remaining.TotalMinutes}:{a.Remaining.Seconds:00}" + (a.Problem ? " !" : "") : "Auto refresh");
+            Set(_blocked, AppState.Sites.IsBlockingEnabled(t.Url) ? $"Blocked on this page: {t.BlockedCount}" : "Shield off for this site");
+            Set(_status, a.Running ? "Auto refresh: " + a.Status : (t.IsPrivate ? "Private tab: no history, cookies or storage are kept after the last private tab closes." : AdBlock.Status));
         }
-        if (Current is IeTab) { _autoRefresh.Text = "Auto refresh"; _blocked.Text = ""; _status.Text = ((IeTab)Current).HelperRunning ? "IE mode (MSHTML, 32-bit helper) for the CCTV viewer. No ad blocking or other features run here." : "IE mode helper isn't running. Press Reload on the page to start it."; }
+        else if (Current is IeTab it2)
+        {
+            Set(_autoRefresh, "Auto refresh"); Set(_blocked, "");
+            Set(_status, it2.HelperRunning ? "IE mode (MSHTML, 32-bit helper) for the CCTV viewer. No ad blocking or other features run here." : "IE mode helper isn't running. Press Reload on the page to start it.");
+        }
+        if ((DateTime.Now - _lastSleepSweep).TotalSeconds >= 30) { _lastSleepSweep = DateTime.Now; SweepIdleTabs(); }
     }
 
     void FitAddress()
@@ -859,6 +886,35 @@ sealed class MainForm : Form
         var ryd = new ToolStripMenuItem("Show YouTube dislikes (Return YouTube Dislike)") { Checked = AppState.ShowDislikes };
         ryd.Click += (_, _) => { AppState.ShowDislikes = !AppState.ShowDislikes; Diag.Log("settings", "YouTube dislikes " + (AppState.ShowDislikes ? "on" : "off")); foreach (var c in CefTabs) c.SetDislikes(AppState.ShowDislikes); };
         _menu.DropDownItems.Add(ryd);
+        var perfMenu = new ToolStripMenuItem("Memory & performance");
+        var sleepSub = new ToolStripMenuItem("Sleep idle background tabs");
+        foreach (var m in TabSleepPolicy.Presets)
+        {
+            var mv = m;
+            var si = new ToolStripMenuItem(mv == 0 ? "Off" : "After " + mv + " minutes") { Checked = AppState.TabSleepMinutes == mv };
+            si.Click += (_, _) => { AppState.TabSleepMinutes = mv; Diag.Log("perf", "idle tab sleeping set to " + (mv == 0 ? "off" : mv + " minutes")); };
+            sleepSub.DropDownItems.Add(si);
+        }
+        perfMenu.DropDownItems.Add(sleepSub);
+        Add(perfMenu, "Sleep eligible background tabs now", () =>
+        {
+            int n = SweepIdleTabs(manual: true);
+            _status.Text = n > 0 ? "Put " + n + " background tab(s) to sleep to free memory." : "No eligible background tabs to sleep (active, pinned, " +
+#if !STANDARD
+                "Totalmobile, " +
+#endif
+                "audio and IE tabs stay awake).";
+        });
+        var rlimSub = new ToolStripMenuItem("Renderer process cap (next start)");
+        foreach (var lim in new[] { 0, 4, 8, 12 })
+        {
+            var lv = lim;
+            var li = new ToolStripMenuItem(lv == 0 ? "Default (Chromium decides)" : "Max " + lv + " renderers") { Checked = AppState.RendererLimit == lv };
+            li.Click += (_, _) => { AppState.RendererLimit = lv; Diag.Log("perf", "renderer process cap set to " + (lv == 0 ? "default" : lv.ToString()) + " (takes effect on next start)"); };
+            rlimSub.DropDownItems.Add(li);
+        }
+        perfMenu.DropDownItems.Add(rlimSub);
+        _menu.DropDownItems.Add(perfMenu);
         var themeMenu = new ToolStripMenuItem("Theme");
         foreach (var (key, label) in new[] { ("system", "System (follow Windows light/dark)"), ("light", "Light"), ("dark", "Dark"), ("ledger", "Ledger") })
         {
@@ -874,7 +930,7 @@ sealed class MainForm : Form
 #if !STANDARD
             " Total" +
 #endif
-            " 0.6.0 (64-bit) by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
+            " " + Diag.VersionLabel + " (64-bit) by StandingInRed Studios.\nEngine: Chromium " + CefSharp.Cef.ChromiumVersion + " (CEF " + CefSharp.Cef.CefVersion + ") via CefSharp.\nNo telemetry, no crash reporter, no Google sign-in or sync.\nAd blocking: " + AdBlock.Status, "About"));
         foreach (ToolStripItem i in _menu.DropDownItems) if (i is ToolStripMenuItem mi && mi.HasDropDownItems) MenuFit.Hook(mi, this, submenu: true);
         Theme.ApplyDropDown(_menu.DropDown);
     }
@@ -936,7 +992,7 @@ sealed class MainForm : Form
             item.MouseUp += (_, e) =>
             {
                 if (e.Button == MouseButtons.Right) { var at = Cursor.Position; CloseMenus(); BeginInvoke(new Action(() => ShowBookmarkMenu(bm, at))); }
-                else if (e.Button == MouseButtons.Middle) { CloseMenus(); OpenTab(bm.Url); }
+                else if (e.Button == MouseButtons.Middle) { CloseMenus(); OpenBackgroundNextToCurrent(bm.Url, "middle-click on bookmark menu"); }
             };
             // a right or middle click on a menu item also raises Click; only a left click (or Enter) opens the bookmark here
             item.Click += (_, _) => { var b = _menuButton; _menuButton = MouseButtons.Left; if (b == MouseButtons.Left) Go(bm.Url); };
@@ -969,7 +1025,7 @@ sealed class MainForm : Form
             btn.MouseUp += (_, e) =>
             {
                 if (e.Button == MouseButtons.Left) Go(bm.Url);
-                else if (e.Button == MouseButtons.Middle) OpenTab(bm.Url);
+                else if (e.Button == MouseButtons.Middle) OpenBackgroundNextToCurrent(bm.Url, "middle-click on bookmark bar");
                 else if (e.Button == MouseButtons.Right) ShowBookmarkMenu(bm, Cursor.Position);
             };
             _bmBar.Items.Add(btn);
@@ -1229,6 +1285,109 @@ sealed class MainForm : Form
         ReplaceTab(tp, url, toIe);
     }
 
+
+    void OpenBackgroundNextToCurrent(string url, string how)
+    {
+        if (Current != null) OpenLinkTab(Current, url, foreground: false, how: how);
+        else { Diag.Log("tabs", "opened background tab (" + how + ") " + DiagUrl(url, _isPrivateWindow)); OpenTab(url, select: false); }
+    }
+
+    void DuplicateTab(BrowserPage tp, bool select, string how)
+    {
+        if (tp.Tag is not IBrowserTab t) return;
+        if (!(t.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase) || NewTabPage.IsNewTab(t.Url))) return;
+        int at = _strip.Pages.IndexOf(tp) + 1;
+        if (at <= 0) at = -1;
+        Diag.Log("tabs", "duplicated tab into a " + (select ? "foreground" : "background") + " tab (" + how + ") " + DiagUrl(t.Url, t.IsPrivate));
+        var srcAudio = (t as CefTab)?.Audio.Copy() ?? (t as DiscardedTab)?.SavedAudio.Copy();
+        OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: at, select: select);
+        if (srcAudio != null && !srcAudio.IsDefault)
+        {
+            var opened = at >= 0 && at < _strip.Pages.Count ? _strip.Pages[at].Tag as CefTab : Current as CefTab;
+            if (opened != null && opened != t) opened.SetAudio(srcAudio.Volume, srcAudio.Muted, "duplicated tab");
+        }
+    }
+
+    TabSleepInfo SleepInfoOf(BrowserPage p)
+    {
+        var t = p.Tag as IBrowserTab;
+        var c = t as CefTab;
+#if STANDARD
+        bool tm = false;
+#else
+        bool tm = c != null && SiteGate.TotalmobileAllowed(c.Url, c.Url);
+#endif
+        return new TabSleepInfo
+        {
+            Url = t?.Url ?? "",
+            IsSelected = p == _strip.Selected,
+            IsHidden = _hidden.Contains(p),
+            IsPinned = p.Pinned,
+            IsIeMode = t?.IsIeMode ?? false,
+            IsPrivate = (t?.IsPrivate ?? false) || _isPrivateWindow,
+            IsProtectedSite = tm,
+            AutoRefreshRunning = c?.AutoRefresh.Running ?? false,
+            AudioPlaying = c?.AudioPlaying ?? false,
+            IsLoading = c?.IsLoading ?? false,
+            IsAlreadyDiscarded = t is DiscardedTab,
+            LastActive = c?.LastActive ?? DateTime.Now,
+        };
+    }
+
+    void SleepTab(BrowserPage p, string why)
+    {
+        if (p.Tag is not CefTab c) return;
+        var url = c.Url; var title = c.Title; var audio = c.Audio.Copy(); var zoom = c.ZoomPercent;
+        var dt = new DiscardedTab(url, title, audio, zoom);
+        p.Controls.Remove(c.View);
+        c.Close();
+        p.Tag = dt;
+        p.Controls.Add(dt.View);
+        SetLabel(p);
+        p.Tip = (string.IsNullOrWhiteSpace(title) ? url : title) + "\n" + url + "\n(Sleeping to save memory - click to reload)";
+        _strip.Invalidate();
+        Diag.Log("perf", "put idle tab to sleep (" + why + "): " + HostPatterns.HostOf(url), DiagLevel.Ok);
+    }
+
+    void WakeTab(BrowserPage p, DiscardedTab dt)
+    {
+        var url = dt.Url; var audio = dt.SavedAudio.Copy(); var zoom = dt.SavedZoom;
+        var sleptSec = (int)(DateTime.Now - dt.SleptAt).TotalSeconds;
+        p.Controls.Remove(dt.View);
+        dt.Close();
+        var c = new CefTab(this, url, isPrivate: false);
+        c.AutoRefresh.Changed += (_, _) => { if (c == Current) UpdateLive(); };
+        c.FindResult += (n, a) => { if (c == Current) _find.ShowResult(n, a); };
+        c.AudioChanged += (_, _) => { if (!IsDisposed) _strip.Invalidate(); };
+        c.StateChanged += (_, _) => { if (IsDisposed) return; SetLabel(p); if (c == Current) UpdateChrome(); };
+        if (!audio.IsDefault) c.SetAudio(audio.Volume, audio.Muted, "woke sleeping tab");
+        p.Tag = c;
+        p.Controls.Add(c.View);
+        SetLabel(p);
+        _strip.Invalidate();
+        Diag.Log("perf", "woke sleeping tab after " + sleptSec + " s: " + HostPatterns.HostOf(url), DiagLevel.Info);
+    }
+
+    int SweepIdleTabs(bool manual = false)
+    {
+        int mins = AppState.TabSleepMinutes;
+        if (!manual && mins <= 0) return 0;
+        int slept = 0; var now = DateTime.Now;
+        foreach (var p in _strip.Pages.ToList())
+        {
+            var info = SleepInfoOf(p);
+            if (manual)
+            {
+                if (TabSleepPolicy.CanSleepManually(info)) { SleepTab(p, "manual sleep"); slept++; }
+            }
+            else if (TabSleepPolicy.ShouldAutoSleep(info, now, mins, out var why))
+            {
+                SleepTab(p, why); slept++;
+            }
+        }
+        return slept;
+    }
+
     // ----- tab strip: right-click menu, tab list, hidden tabs -----
 
     /// <summary>Volume & mute (this tab). Changes apply straight away; the tab strip icon follows.</summary>
@@ -1252,7 +1411,7 @@ sealed class MainForm : Form
                     var host = t.IsPrivate ? "(private tab)" : HostPatterns.HostOf(t.Url);
                     var c = t as CefTab;
                     sb.Append("window ").Append(w).Append(win._isPrivateWindow ? " (private)" : "").Append(' ')
-                      .Append(LeanBrowser.Core.TabAudioReport.Line(i, t.IsIeMode ? "IE mode" : c == null ? "preview" : "web", host, c?.Audio, c?.AudioPlaying ?? false, win._hidden.Contains(p), p.Pinned)).Append("\r\n");
+                      .Append(LeanBrowser.Core.TabAudioReport.Line(i, t.IsIeMode ? "IE mode" : t is DiscardedTab ? "sleeping" : c == null ? "preview" : "web", host, c?.Audio, c?.AudioPlaying ?? false, win._hidden.Contains(p), p.Pinned)).Append("\r\n");
                 }
             }
             catch (Exception ex) { sb.Append("window ").Append(w).Append(": ").Append(ex.Message).Append("\r\n"); }
@@ -1276,8 +1435,13 @@ sealed class MainForm : Form
         var m = new ContextMenuStrip();
         void A(string text, Action a, bool enabled = true) { var i = new ToolStripMenuItem(text) { Enabled = enabled }; i.Click += (_, _) => BeginInvoke(a); m.Items.Add(i); }
         A("Reload", () => t.Reload());
-        A("Duplicate", () => { Diag.Log("tabs", "duplicated tab " + DiagUrl(t.Url, t.IsPrivate)); var src = (t as CefTab)?.Audio.Copy(); OpenTab(t.Url, isPrivate: t.IsPrivate, forceIe: t.IsIeMode, at: _strip.Pages.IndexOf(tp) + 1); if (src != null && !src.IsDefault && Current is CefTab dup && dup != t) dup.SetAudio(src.Volume, src.Muted, "duplicated tab"); }, t.Url.StartsWith("http") || NewTabPage.IsNewTab(t.Url));
+        A("Duplicate", () => DuplicateTab(tp, select: true, how: "tab menu"), t.Url.StartsWith("http") || NewTabPage.IsNewTab(t.Url));
         A(tp.Pinned ? "Unpin tab" : "Pin tab", () => TogglePin(tp), !t.IsPrivate && !_isPrivateWindow);
+        if (t is CefTab)
+        {
+            var whyNo = TabSleepPolicy.ProtectedReason(SleepInfoOf(tp));
+            A(whyNo.Length == 0 ? "Sleep tab now (free memory)" : "Sleep tab (" + whyNo + ")", () => SleepTab(tp, "tab menu"), whyNo.Length == 0);
+        }
         if (t is CefTab at)
         {
             A(at.Audio.Muted ? "Unmute tab" : "Mute tab", () => at.SetAudio(at.Audio.Volume, !at.Audio.Muted, "tab menu"));
@@ -1353,7 +1517,7 @@ sealed class MainForm : Form
         if (_immersive) return;
         _immersive = true;
         _preBorder = FormBorderStyle; _preState = WindowState; _preBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-        _nav.Visible = _bmBar.Visible = _statusBar.Visible = _strip.Visible = false; _find.Visible = false;
+        _nav.Visible = _bmBar.Visible = _statusBar.Visible = _strip.Visible = false; _find.Visible = false; _playerBar.Visible = false;
         var scr = Screen.FromControl(this).Bounds;
         FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Normal; Bounds = scr;
         LayoutImmersive();

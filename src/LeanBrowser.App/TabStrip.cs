@@ -13,10 +13,10 @@ sealed class BrowserPage : Panel
 /// <summary>What the strip needs to draw one tab.</summary>
 readonly struct TabLook
 {
-    public readonly string Title; public readonly bool Private, Ie, Loading;
+    public readonly string Title; public readonly bool Private, Ie, Loading, Sleeping;
     /// <summary>Audio icon: 0 none, 1 playing, 2 playing below 100%, 3 muted.</summary>
     public readonly int Audio;
-    public TabLook(string title, bool priv, bool ie, bool loading, int audio = 0) { Title = title; Private = priv; Ie = ie; Loading = loading; Audio = audio; }
+    public TabLook(string title, bool priv, bool ie, bool loading, int audio = 0, bool sleeping = false) { Title = title; Private = priv; Ie = ie; Loading = loading; Audio = audio; Sleeping = sleeping; }
 }
 
 /// <summary>Lean Browser's own tab strip (replaces the WinForms TabControl, whose white header ignored the theme).
@@ -31,7 +31,7 @@ sealed class TabStrip : Control
     public bool PrivateWindow;
     public Func<BrowserPage, TabLook> Look = _ => new TabLook("", false, false, false);
 
-    public event Action<BrowserPage>? SelectRequested, CloseRequested;
+    public event Action<BrowserPage>? SelectRequested, CloseRequested, DuplicateRequested;
     public event Action<BrowserPage, Point>? MenuRequested;
     public event Action? NewTabRequested;
     public event Action<Point>? HiddenMenuRequested, MoreMenuRequested;
@@ -104,7 +104,7 @@ sealed class TabStrip : Control
             var look = Look(page);
             bool sel = page == Selected, hov = i == _hover;
             Color back = sel ? (look.Private ? Color.FromArgb(92, 58, 130) : p.TabActive) : hov ? p.Hover : (PrivateWindow ? p.Private : p.TabInactive);
-            Color fore = sel ? (look.Private ? Color.White : p.TabActiveText) : (PrivateWindow ? Color.White : p.TabText);
+            Color fore = sel ? (look.Private ? Color.White : p.TabActiveText) : (look.Sleeping ? p.DimText : (PrivateWindow ? Color.White : p.TabText));
             using (var path = TopRounded(r, 6)) using (var b = new SolidBrush(back)) g.FillPath(b, path);
             if (sel) using (var acc = new SolidBrush(look.Private ? Color.White : p.Accent)) g.FillRectangle(acc, r.Left + 6, r.Top, r.Width - 12, 2);
             else if (!hov && i + 1 < _layout.Count && _layout[i + 1].page != Selected)
@@ -230,7 +230,7 @@ sealed class TabStrip : Control
         if (i >= 0)
         {
             var page = _layout[i].page;
-            if (e.Button == MouseButtons.Middle && !page.Pinned) CloseRequested?.Invoke(page);
+            if (e.Button == MouseButtons.Middle) DuplicateRequested?.Invoke(page);
             else if (e.Button == MouseButtons.Left && part == "close" && !page.Pinned) CloseRequested?.Invoke(page);
             else if (e.Button == MouseButtons.Right) MenuRequested?.Invoke(page, screen);
             return;

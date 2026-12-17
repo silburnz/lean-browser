@@ -43,7 +43,9 @@ static class AdBlock
     static volatile RustEngine? _rust;
     static volatile FilterEngine? _fallback;
     static string _rustVersion = "";
-    static readonly Dictionary<string, (string Script, string Exceptions, int Scriptlets, bool HasScriptlets)> _hostCache = new();
+    const int MaxHostCache = 64;
+    static readonly Dictionary<string, (string Script, string Exceptions, int Scriptlets, bool HasScriptlets, long Used)> _hostCache = new();
+    static long _hostCacheTick;
     public static int ListsLoaded { get; private set; }
     public static int ListsTotal => Lists.Length;
     public static int ResourceCount { get; private set; }
@@ -138,6 +140,12 @@ static class AdBlock
         var old = _rust; _rust = e; _fallback = null;
         lock (_hostCache) _hostCache.Clear();
         old?.Dispose();
+        // Reclaim temporary LOH buffers (filter list text, serialized bytes, resources JSON) right after engine build/load.
+        long beforeMb = GC.GetTotalMemory(false) / (1024 * 1024);
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        long afterMb = GC.GetTotalMemory(true) / (1024 * 1024);
+        Diag.Log("perf", "adblock build reclaimed managed heap: " + beforeMb + " MB -> " + afterMb + " MB (host cache cap " + MaxHostCache + ")");
         EngineName = "Brave adblock-rust";
         Status = $"Brave engine (adblock-rust): {present.Count}/{Lists.Length} lists, {RuleLines:N0} rules, {(res > 0 ? res + " scriptlet/redirect resources" : "NO scriptlet resources")}, {how} in {sw.ElapsedMilliseconds} ms ({note})";
         var missing = Lists.Where(l => !File.Exists(ListPath(l.Name))).Select(l => l.Name).ToList();
@@ -195,12 +203,21 @@ static class AdBlock
         var rust = _rust;
         if (rust != null)
         {
-            lock (_hostCache) if (_hostCache.TryGetValue(host, out var c)) return new HostInfo { Script = c.Script, Scriptlets = c.Scriptlets, Exceptions = c.Exceptions };
+            lock (_hostCache) if (_hostCache.TryGetValue(host, out var c)) { _hostCache[host] = (c.Script, c.Exceptions, c.Scriptlets, c.HasScriptlets, ++_hostCacheTick); return new HostInfo { Script = c.Script, Scriptlets = c.Scriptlets, Exceptions = c.Exceptions }; }
             var j = Json.Obj(rust.CosmeticJson(url));
             if (j == null) { AdLog.Write("cosmetic JSON for " + host + " could not be parsed"); return null; }
             var script = AdblockScript.Compose(Inject.Resource("inject/adblock.js"), host, j, out int n);
             var exc = Json.Serialize(j.TryGetValue("exceptions", out var x) && x != null ? x : Array.Empty<string>());
-            lock (_hostCache) { if (_hostCache.Count > 300) _hostCache.Clear(); _hostCache[host] = (script, exc, n, n > 0); }
+            lock (_hostCache)
+            {
+                if (_hostCache.Count >= MaxHostCache)
+                {
+                    string? oldest = null; long minTick = long.MaxValue;
+                    foreach (var kv in _hostCache) if (kv.Value.Used < minTick) { minTick = kv.Value.Used; oldest = kv.Key; }
+                    if (oldest != null) _hostCache.Remove(oldest);
+                }
+                _hostCache[host] = (script, exc, n, n > 0, ++_hostCacheTick);
+            }
             return new HostInfo { Script = script, Scriptlets = n, Exceptions = exc };
         }
         var fb = _fallback;

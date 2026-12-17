@@ -37,7 +37,7 @@ public sealed class TabCrashPolicy
 
 /// <summary>Where a link opened from a page goes (CEF WindowOpenDisposition names): middle-click and Ctrl+click give
 /// NewBackgroundTab, Ctrl+Shift+click NewForegroundTab, target=_blank and window.open NewForegroundTab/NewPopup.</summary>
-public enum LinkOpen { Cancel, BackgroundTab, ForegroundTab, Popup, NewWindow }
+public enum LinkOpen { Cancel, CurrentTab, BackgroundTab, ForegroundTab, Popup, NewWindow }
 
 public static class LinkOpenRules
 {
@@ -46,6 +46,7 @@ public static class LinkOpenRules
         if (!userGesture || string.IsNullOrEmpty(targetUrl)) return LinkOpen.Cancel;
         return disposition switch
         {
+            "CurrentTab" => LinkOpen.CurrentTab,
             "NewBackgroundTab" => LinkOpen.BackgroundTab,
             "NewForegroundTab" => LinkOpen.ForegroundTab,
             "NewPopup" => LinkOpen.Popup,
