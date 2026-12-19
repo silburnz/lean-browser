@@ -45,7 +45,7 @@ sealed class DiagStatus
 #else
         "jobalert",
 #endif
-        "filters", "vpn", "menus", "settings", "passwords", "ie", "player", "zoom", "audio", "find", "print", "bookmarks", "perf", "crash" };
+        "filters", "vpn", "menus", "settings", "passwords", "ie", "player", "zoom", "audio", "find", "print", "bookmarks", "downloads", "perf", "crash" };
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
     readonly object _lock = new();
     readonly Dictionary<string, List<DiagEvent>> _byArea = new(StringComparer.OrdinalIgnoreCase);

@@ -35,6 +35,10 @@ sealed class MainForm : Form
 #endif
     readonly ToolStripDropDownButton _ie = new("IE mode") { ToolTipText = "Open this site in IE mode for the Hikvision plugin" };
     readonly ToolStripDropDownButton _vpn = new("VPN") { ToolTipText = "Switch whole-PC VPN profile" };
+    readonly ToolStripButton _mediaBtn = new("Audio") { ToolTipText = "Tab audio, playback speed (up to 5\u00d7) & A\u2013B video loop" };
+    readonly ToolStripDropDownButton _downloadsBtn = new("\u2193") { ToolTipText = "Recent downloads (Ctrl+J)" };
+    readonly DownloadsPanel _downloadsPanel = new();
+    readonly Dictionary<BrowserPage, Action> _pageDetach = new();
     readonly ToolStripDropDownButton _menu = new("\u2630 Menu");
     readonly ToolStripButton _playInPlayer = new("Play in player") { Visible = false, ToolTipText = "Open this stream or video in mpv (downloaded on first use)" };
     readonly ToolStripDropDownButton _pw = new("Sign in") { ToolTipText = "Passwords: sign in with your Windows account to unlock saved logins" };
@@ -60,11 +64,11 @@ sealed class MainForm : Form
         {
             Btn("\u2190", "Back (Alt+Left)", () => Current?.GoBack()), Btn("\u2192", "Forward (Alt+Right)", () => Current?.GoForward()),
             Btn("\u21bb", "Reload (F5)", () => Current?.Reload()),
-            _address, _zoomBtn, _engine, _star, _playInPlayer, new ToolStripSeparator(), _shield, _autoRefresh,
+            _address, _zoomBtn, _engine, _star, _mediaBtn, _playInPlayer, new ToolStripSeparator(), _shield, _autoRefresh,
 #if !STANDARD
             _alerts, _filters,
 #endif
-            _ie, _vpn, new ToolStripSeparator(), _pw, _menu,
+            _ie, _vpn, new ToolStripSeparator(), _downloadsBtn, _pw, _menu,
         });
         _statusBar.Items.AddRange(new ToolStripItem[] { _status, _blocked });
         _address.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
@@ -72,6 +76,12 @@ sealed class MainForm : Form
         _address.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Go(_address.Text); } };
         _address.Enter += (_, _) => BeginInvoke(new Action(() => _address.SelectAll()));
         _zoomBtn.Click += (_, _) => ZoomCurrent(0, "zoom button");
+        _mediaBtn.Click += (_, _) => { if (Current is CefTab ct && _strip.Selected is BrowserPage bp) ShowVolume(ct, bp); else MessageBox.Show(this, "Audio, speed and A\u2013B loop work in normal (Chromium) tabs, not IE mode.", "Audio, speed & A\u2013B loop"); };
+        var dlHost = new ToolStripControlHost(_downloadsPanel) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = _downloadsPanel.Size };
+        _downloadsBtn.DropDown.Padding = Padding.Empty;
+        _downloadsBtn.DropDownItems.Add(dlHost);
+        _downloadsBtn.DropDownOpening += (_, _) => { Diag.Log("downloads", "downloads panel opened"); _downloadsPanel.RefreshList(); };
+        DownloadManager.Changed += OnDownloadsChanged;
 
         _shield.ButtonClick += (_, _) => ToggleShield();
         _shield.DropDownOpening += (_, _) => Diag.Log("menus", "shield menu opened");
@@ -116,6 +126,8 @@ sealed class MainForm : Form
         _strip.MenuRequested += ShowTabMenu;
         _strip.HiddenMenuRequested += pt => ShowListMenu(pt, hiddenOnly: true);
         _strip.MoreMenuRequested += pt => ShowListMenu(pt, hiddenOnly: false);
+        _strip.ReorderRequested += ReorderTab;
+        _strip.TearOffRequested += TearOffTab;
 
         // find bar
         _find.Search += (text, fwd, mc, next) => { if (Current is CefTab ct) ct.Find(text, fwd, mc, next); else _find.ShowUnavailable("Not in IE mode"); };
@@ -153,6 +165,7 @@ sealed class MainForm : Form
             JobAlertService.Changed -= OnAlertsChanged;
 #endif
             AdBlock.Updated -= OnAdblockUpdated;
+            DownloadManager.Changed -= OnDownloadsChanged;
         };
         RefreshAutocomplete();
         FitAddress();
@@ -217,6 +230,78 @@ sealed class MainForm : Form
         return f;
     }
 
+    /// <summary>Handles a second LeanBrowser.exe launch forwarded over the named pipe: opens a new window and brings it to front.</summary>
+    public static void HandleHandoff(bool isPrivate, List<string> urls)
+    {
+        var host = AppState.Windows.FirstOrDefault(w => !w.IsDisposed && w.IsHandleCreated);
+        if (host == null) return;
+        try
+        {
+            host.BeginInvoke(new Action(() =>
+            {
+                var firstUrl = urls.Count > 0 ? urls[0] : NewTabUrl;
+                var win = OpenNewWindow(firstUrl, isPrivate);
+                for (int i = 1; i < urls.Count; i++) win.OpenTab(urls[i], isPrivate: isPrivate, select: false);
+                if (win.WindowState == FormWindowState.Minimized) win.WindowState = FormWindowState.Normal;
+                win.TopMost = true; win.Activate(); win.TopMost = false;
+                Diag.Log("startup", "opened new window from single-instance handoff");
+            }));
+        }
+        catch (Exception ex) { Diag.Log("startup", "handoff dispatch failed: " + ex.Message, DiagLevel.Warn); }
+    }
+
+    void OnDownloadsChanged()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                var (active, pct) = DownloadManager.ActiveSummary();
+                string txt = active == 0 ? "\u2193" : (pct >= 0 ? "\u2193 " + pct + "%" : "\u2193 (" + active + ")");
+                if (_downloadsBtn.Text != txt) { _downloadsBtn.Text = txt; FitAddress(); }
+                _downloadsBtn.ToolTipText = active == 0 ? "Recent downloads (Ctrl+J)" : active + " active download(s) (Ctrl+J)";
+                if (_downloadsBtn.DropDown.Visible) _downloadsPanel.RefreshList();
+            }));
+        }
+        catch { }
+    }
+
+    internal void ReloadAllNewTabs()
+    {
+        foreach (var win in AppState.Windows.ToList())
+            foreach (var p in win._strip.Pages)
+                if (p.Tag is CefTab ct && NewTabPage.IsNewTab(ct.Url)) ct.Reload();
+    }
+
+    void ShowHistory()
+    {
+        Diag.Log("menus", "History dialog opened");
+        using var f = new HistoryForm(u => OpenTab(u), () => { RefreshAutocomplete(); ReloadAllNewTabs(); });
+        f.ShowDialog(this);
+    }
+
+    void ToggleHomePin(string url, string title)
+    {
+        if (!(url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))) return;
+        if (AppState.HomePins.ContainsUrl(url))
+        {
+            AppState.HomePins.RemoveByUrl(url);
+            AppState.SaveHomePins();
+            Diag.Log("settings", "unpinned from Home screen: " + url);
+            _status.Text = "Removed from Home screen pins.";
+        }
+        else
+        {
+            AppState.HomePins.Add(title, url);
+            AppState.SaveHomePins();
+            Diag.Log("settings", "pinned to Home screen: " + url);
+            _status.Text = "Pinned to Home screen.";
+        }
+        ReloadAllNewTabs();
+    }
+
     static ToolStripButton Btn(string text, string tip, Action a) { var b = new ToolStripButton(text) { ToolTipText = tip }; b.Click += (_, _) => a(); return b; }
 
     // ----- tabs -----
@@ -231,23 +316,16 @@ sealed class MainForm : Form
         if (ie)
         {
             var it = new IeTab();
-            it.WantsChromium += u => BeginInvoke(new Action(() => OpenTab(u, isPrivate: false, forceIe: false)));
-            it.FullscreenChanged += on => BeginInvoke(new Action(() => { if (on && Current == it) EnterImmersive(it); else if (!on) ExitImmersive(); }));
-            it.KeyForwarded += k => BeginInvoke(new Action(() => OnIeKey(it, k)));
             tab = it; tab.Navigate(url);
         }
         else if (Program.UiPreview) tab = new PreviewTab(url, priv);
         else
         {
-            var c = new CefTab(this, url, priv);
-            c.AutoRefresh.Changed += (_, _) => { if (c == Current) UpdateLive(); };
-            c.FindResult += (n, a) => { if (c == Current) _find.ShowResult(n, a); };
-            c.AudioChanged += (_, _) => { if (!IsDisposed) _strip.Invalidate(); };
-            tab = c;
+            tab = new CefTab(this, url, priv);
         }
         var page = new BrowserPage { Tag = tab, Pinned = pinned && !priv };
         page.Controls.Add(tab.View);
-        tab.StateChanged += (_, _) => { if (IsDisposed) return; SetLabel(page); if (tab == Current) UpdateChrome(); };
+        BindPageEvents(page);
         Diag.Log("tabs", "opened " + (priv ? "private " : "") + (ie ? "IE-mode " : "") + (page.Pinned ? "pinned " : "") + "tab " + DiagUrl(url, priv));
         InsertPage(page, at);
         _content.Controls.Add(page);
@@ -276,6 +354,102 @@ sealed class MainForm : Form
         _linkRun++;
         Diag.Log("tabs", "link opened in a new " + (foreground ? "foreground" : "background") + " tab (" + how + ") at position " + (at + 1) + " next to its tab: " + DiagUrl(url, from.IsPrivate));
         OpenTab(url, isPrivate: from.IsPrivate, forceIe: false, at: at, select: foreground);
+    }
+
+    void BindPageEvents(BrowserPage page)
+    {
+        if (page.Tag is not IBrowserTab tab) return;
+        if (_pageDetach.TryGetValue(page, out var old)) { old(); _pageDetach.Remove(page); }
+        EventHandler onState = (_, _) => { if (IsDisposed) return; SetLabel(page); if (tab == Current) UpdateChrome(); };
+        tab.StateChanged += onState;
+        if (tab is CefTab c)
+        {
+            c.RebindOwner(this);
+            EventHandler onAr = (_, _) => { if (!IsDisposed && c == Current) UpdateLive(); };
+            Action<int, int> onFind = (n, a) => { if (!IsDisposed && c == Current) _find.ShowResult(n, a); };
+            EventHandler onAud = (_, _) => { if (!IsDisposed) { _strip.Invalidate(); if (c == Current) UpdateMediaButton(); } };
+            c.AutoRefresh.Changed += onAr; c.FindResult += onFind; c.AudioChanged += onAud;
+            _pageDetach[page] = () => { tab.StateChanged -= onState; c.AutoRefresh.Changed -= onAr; c.FindResult -= onFind; c.AudioChanged -= onAud; };
+        }
+        else if (tab is IeTab it)
+        {
+            Action<string> onWants = u => { if (!IsDisposed) BeginInvoke(new Action(() => OpenTab(u, isPrivate: false, forceIe: false))); };
+            Action<bool> onFs = on => { if (!IsDisposed) BeginInvoke(new Action(() => { if (on && Current == it) EnterImmersive(it); else if (!on) ExitImmersive(); })); };
+            Action<Keys> onKey = k => { if (!IsDisposed) BeginInvoke(new Action(() => OnIeKey(it, k))); };
+            it.WantsChromium += onWants; it.FullscreenChanged += onFs; it.KeyForwarded += onKey;
+            _pageDetach[page] = () => { tab.StateChanged -= onState; it.WantsChromium -= onWants; it.FullscreenChanged -= onFs; it.KeyForwarded -= onKey; };
+        }
+        else
+        {
+            _pageDetach[page] = () => { tab.StateChanged -= onState; };
+        }
+    }
+
+    void ReorderTab(BrowserPage page, int toIndex)
+    {
+        int from = _strip.Pages.IndexOf(page);
+        if (from < 0) return;
+        int pinnedCount = _strip.Pages.Count(p => p.Pinned);
+        int clamped = TabDragRules.ClampDropIndex(from, toIndex, page.Pinned, pinnedCount, _strip.Pages.Count);
+        if (clamped == from) return;
+        _strip.Pages.RemoveAt(from);
+        _strip.Pages.Insert(clamped, page);
+        if (page.Pinned) SavePinned();
+        _strip.Invalidate();
+        var host = page.Tag is IBrowserTab t ? DiagUrl(t.Url, t.IsPrivate) : "(tab)";
+        Diag.Log("tabs", "reordered tab " + host + " from position " + (from + 1) + " to " + (clamped + 1));
+    }
+
+    void DetachPageForTransfer(BrowserPage page)
+    {
+        if (_pageDetach.TryGetValue(page, out var detach)) { detach(); _pageDetach.Remove(page); }
+        SelectNeighbour(page);
+        _strip.Pages.Remove(page);
+        _content.Controls.Remove(page);
+        if (page.Pinned) SavePinned();
+        _strip.Invalidate();
+    }
+
+    internal void AttachTransferredPage(BrowserPage page, int at)
+    {
+        BindPageEvents(page);
+        if (page.Tag is IBrowserTab t && t.IsPrivate) page.Pinned = false;
+        InsertPage(page, at);
+        _content.Controls.Add(page);
+        SelectPage(page);
+        SetLabel(page);
+        if (page.Pinned) SavePinned();
+    }
+
+    void TearOffTab(BrowserPage page, Point screenPoint)
+    {
+        if (page.Tag is not IBrowserTab tab) return;
+        // 1. Check if dropped over another Lean Browser window's tab strip -> re-attach!
+        var target = AppState.Windows.FirstOrDefault(w =>
+            w != this && !w.IsDisposed && w.Visible && w._isPrivateWindow == _isPrivateWindow &&
+            w._strip.RectangleToScreen(w._strip.ClientRectangle).Contains(screenPoint));
+        if (target != null)
+        {
+            int dropIdx = target._strip.DropIndexAt(target._strip.PointToClient(screenPoint), page.Pinned);
+            bool closeSource = RealCount <= 1 && _hidden.Count == 0;
+            DetachPageForTransfer(page);
+            target.AttachTransferredPage(page, dropIdx);
+            if (target.WindowState == FormWindowState.Minimized) target.WindowState = FormWindowState.Normal;
+            target.Activate();
+            Diag.Log("tabs", "re-attached tab " + DiagUrl(tab.Url, tab.IsPrivate) + " into another window at position " + (dropIdx + 1));
+            if (closeSource) Close();
+            return;
+        }
+        // 2. Tear off into a new window (skip if this is the only tab in the window)
+        if (RealCount <= 1 && _hidden.Count == 0) return;
+        DetachPageForTransfer(page);
+        var win = new MainForm(isPrivate: tab.IsPrivate || _isPrivateWindow);
+        win.StartPosition = FormStartPosition.Manual;
+        win.Location = new Point(Math.Max(0, screenPoint.X - 140), Math.Max(0, screenPoint.Y - 24));
+        win.AttachTransferredPage(page, -1);
+        win.Show();
+        win.Activate();
+        Diag.Log("tabs", "tore off tab " + DiagUrl(tab.Url, tab.IsPrivate) + " into a new window");
     }
 
     /// <summary>Pinned tabs always come first; a normal tab never goes in front of them.</summary>
@@ -320,7 +494,7 @@ sealed class MainForm : Form
         if (page.Tag is not IBrowserTab t) return;
         var look = LookOf(page);
         page.Tip = (page.Pinned ? "Pinned: " : "") + look.Title + "\n" + (NewTabPage.IsNewTab(t.Url) ? "New tab page" : t.Url)
-            + (t is CefTab ct && !ct.Audio.IsDefault ? "\n" + (ct.Audio.Muted ? "Muted" : "Volume " + ct.Audio.Volume + "%") : t is CefTab cp && cp.AudioPlaying ? "\nPlaying sound" : "");
+            + (t is CefTab ct && !ct.Audio.IsDefault ? "\n" + ct.Audio.Describe() : t is CefTab cp && cp.AudioPlaying ? "\nPlaying sound" : "");
         _strip.Invalidate();
     }
 
@@ -330,6 +504,7 @@ sealed class MainForm : Form
 
     void CloseTab(BrowserPage tp)
     {
+        if (_pageDetach.TryGetValue(tp, out var det)) { det(); _pageDetach.Remove(tp); }
         var t = tp.Tag as IBrowserTab;
         if (t != null)
         {
@@ -445,7 +620,7 @@ sealed class MainForm : Form
     {
         Keys.Control | Keys.T, Keys.Control | Keys.Shift | Keys.T, Keys.Control | Keys.Shift | Keys.N, Keys.Control | Keys.N, Keys.Control | Keys.W,
         Keys.Control | Keys.L, Keys.F6, Keys.F5, Keys.Alt | Keys.Left, Keys.Alt | Keys.Right, Keys.Control | Keys.D, Keys.Control | Keys.F, Keys.F3, Keys.Shift | Keys.F3,
-        Keys.Control | Keys.P, Keys.Control | Keys.Tab, Keys.Control | Keys.Shift | Keys.Tab,
+        Keys.Control | Keys.P, Keys.Control | Keys.H, Keys.Control | Keys.J, Keys.Control | Keys.Tab, Keys.Control | Keys.Shift | Keys.Tab,
         Keys.Control | Keys.Oemplus, Keys.Control | Keys.Shift | Keys.Oemplus, Keys.Control | Keys.Add, Keys.Control | Keys.OemMinus, Keys.Control | Keys.Subtract,
         Keys.Control | Keys.D0, Keys.Control | Keys.NumPad0,
     };
@@ -467,6 +642,8 @@ sealed class MainForm : Form
             case Keys.Alt | Keys.Right: Current?.GoForward(); break;
             case Keys.Control | Keys.D: ToggleBookmark(); break;
             case Keys.Control | Keys.F: OpenFind(); break;
+            case Keys.Control | Keys.H: ShowHistory(); break;
+            case Keys.Control | Keys.J: _downloadsBtn.ShowDropDown(); break;
             case Keys.F3: if (Current is CefTab f3 && _find.Visible && _find.Text2.Length > 0) f3.Find(_find.Text2, true, false, true); else OpenFind(); break;
             case Keys.Shift | Keys.F3: if (Current is CefTab sf3 && _find.Visible && _find.Text2.Length > 0) sf3.Find(_find.Text2, false, false, true); break;
             case Keys.Control | Keys.P: PrintCurrent(); break;
@@ -570,6 +747,7 @@ sealed class MainForm : Form
         _ie.ToolTipText = _ie.Enabled ? "Open this site in IE mode for the Hikvision plugin" : "IE mode isn't available for private tabs (MSHTML shares the normal Windows cookie store).";
         Text = (NewTabPage.IsNewTab(c.Url) ? "New tab" : c.Title) + (_isPrivateWindow ? " - Lean Browser (Private) " : " - Lean Browser ") + Diag.VersionLabel;
         UpdateZoomButton();
+        UpdateMediaButton();
         UpdateLive();
     }
 
@@ -660,6 +838,28 @@ sealed class MainForm : Form
             Set(_status, it2.HelperRunning ? "IE mode (MSHTML, 32-bit helper) for the CCTV viewer. No ad blocking or other features run here." : "IE mode helper isn't running. Press Reload on the page to start it.");
         }
         if ((DateTime.Now - _lastSleepSweep).TotalSeconds >= 30) { _lastSleepSweep = DateTime.Now; SweepIdleTabs(); }
+    }
+
+    void UpdateMediaButton()
+    {
+        if (Current is CefTab ct)
+        {
+            var a = ct.Audio;
+            string label = a.Muted ? "Muted"
+                         : a.HasValidLoop ? "A\u2013B" + (Math.Abs(a.Rate - 1.0) >= 0.001 ? " " + TabAudio.FormatRate(a.Rate) : "")
+                         : Math.Abs(a.Rate - 1.0) >= 0.001 ? TabAudio.FormatRate(a.Rate)
+                         : a.Volume < 100 ? a.Volume + "%"
+                         : "Audio";
+            if (_mediaBtn.Text != label) { _mediaBtn.Text = label; FitAddress(); }
+            _mediaBtn.Enabled = true;
+            _mediaBtn.ToolTipText = "Tab audio, playback speed & A\u2013B loop (" + a.Describe() + ")";
+        }
+        else
+        {
+            if (_mediaBtn.Text != "Audio") { _mediaBtn.Text = "Audio"; FitAddress(); }
+            _mediaBtn.Enabled = false;
+            _mediaBtn.ToolTipText = "Audio, speed & A\u2013B loop (not available in IE mode)";
+        }
     }
 
     void FitAddress()
@@ -853,17 +1053,27 @@ sealed class MainForm : Form
         zoom.DropDownItems.Add(new ToolStripMenuItem("Zoom is per tab and isn't remembered per site.") { Enabled = false });
         _menu.DropDownItems.Add(zoom);
         var au = Current as CefTab;
-        Add(_menu, au == null ? "Volume & mute (this tab)" : "Volume & mute (this tab): " + (au.Audio.Muted ? "muted" : au.Audio.Volume + "%") + "...", () =>
+        Add(_menu, au == null ? "Audio, speed & A\u2013B loop (this tab)" : "Audio, speed & A\u2013B loop (" + au.Audio.Describe() + ")...", () =>
         {
             if (Current is CefTab c0 && _strip.Selected is BrowserPage p0) ShowVolume(c0, p0);
-            else { Diag.Log("audio", "volume dialog not available: this tab is in IE mode or has no page", DiagLevel.Warn); MessageBox.Show(this, "Volume and mute work in normal (Chromium) tabs, not in IE mode.", "Volume & mute"); }
+            else { Diag.Log("audio", "audio dialog not available: this tab is in IE mode or has no page", DiagLevel.Warn); MessageBox.Show(this, "Audio, speed and A\u2013B loop work in normal (Chromium) tabs, not in IE mode.", "Audio, speed & A\u2013B loop"); }
         });
+        if (Current is IBrowserTab curHome && (curHome.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || curHome.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        {
+            bool isPinnedHome = AppState.HomePins.ContainsUrl(curHome.Url);
+            Add(_menu, isPinnedHome ? "Unpin current site from Home screen" : "Pin current site to Home screen", () => ToggleHomePin(curHome.Url, curHome.Title));
+        }
+        Add(_menu, "Downloads (Ctrl+J)", () => _downloadsBtn.ShowDropDown());
         _menu.DropDownItems.Add(new ToolStripSeparator());
 
-        Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); AppState.Visits.Clear(); AppState.SaveVisits(); RefreshAutocomplete(); Diag.Log("settings", "history and most-used tiles cleared"); });
-        var ntp = new ToolStripMenuItem("New tab page with tiles (bookmarks and most used)") { Checked = AppState.ShowNewTabPage };
+        Add(_menu, "History... (Ctrl+H)", ShowHistory);
+        Add(_menu, "Clear history", () => { AppState.History.Clear(); AppState.SaveHistory(); AppState.Visits.Clear(); AppState.SaveVisits(); RefreshAutocomplete(); ReloadAllNewTabs(); Diag.Log("settings", "history and most-used tiles cleared"); });
+        var ntp = new ToolStripMenuItem("New tab page with tiles (pins, bookmarks & most used)") { Checked = AppState.ShowNewTabPage };
         ntp.Click += (_, _) => { AppState.ShowNewTabPage = !AppState.ShowNewTabPage; Diag.Log("settings", "new tab page " + (AppState.ShowNewTabPage ? "on" : "off (search engine home)")); };
         _menu.DropDownItems.Add(ntp);
+        var mu = new ToolStripMenuItem("Show \"Most used\" on New tab page") { Checked = AppState.ShowMostUsed };
+        mu.Click += (_, _) => { AppState.ShowMostUsed = !AppState.ShowMostUsed; Diag.Log("settings", "Home Most used " + (AppState.ShowMostUsed ? "shown" : "hidden")); ReloadAllNewTabs(); };
+        _menu.DropDownItems.Add(mu);
         var bar = new ToolStripMenuItem("Show bookmarks bar") { Checked = AppState.BookmarksBar };
         bar.Click += (_, _) => { AppState.BookmarksBar = !AppState.BookmarksBar; Diag.Log("settings", "bookmarks bar " + (AppState.BookmarksBar ? "shown" : "hidden")); foreach (var w in AppState.Windows) w._bmBar.Visible = AppState.BookmarksBar; };
         _menu.DropDownItems.Add(bar);
@@ -1270,7 +1480,7 @@ sealed class MainForm : Form
         Diag.Log("tabs", "switched tab to " + (ie ? "IE mode " : "normal mode ") + url);
         var keep = (old.Tag as CefTab)?.Audio.Copy();
         OpenTab(url, forceIe: ie, at: idx, pinned: old.Pinned);
-        if (keep != null && !keep.IsDefault && _strip.Pages.ElementAtOrDefault(Math.Max(0, Math.Min(idx, _strip.Pages.Count - 1)))?.Tag is CefTab nc) nc.SetAudio(keep.Volume, keep.Muted, "engine switch");
+        if (keep != null && !keep.IsDefault && _strip.Pages.ElementAtOrDefault(Math.Max(0, Math.Min(idx, _strip.Pages.Count - 1)))?.Tag is CefTab nc) nc.SetAudioState(keep, "engine switch");
         _strip.Pages.Remove(old); _content.Controls.Remove(old); (old.Tag as IBrowserTab)?.Close(); old.Dispose();
         if (old.Pinned) SavePinned();
         _strip.Invalidate();
@@ -1304,7 +1514,7 @@ sealed class MainForm : Form
         if (srcAudio != null && !srcAudio.IsDefault)
         {
             var opened = at >= 0 && at < _strip.Pages.Count ? _strip.Pages[at].Tag as CefTab : Current as CefTab;
-            if (opened != null && opened != t) opened.SetAudio(srcAudio.Volume, srcAudio.Muted, "duplicated tab");
+            if (opened != null && opened != t) opened.SetAudioState(srcAudio, "duplicated tab");
         }
     }
 
@@ -1360,7 +1570,7 @@ sealed class MainForm : Form
         c.FindResult += (n, a) => { if (c == Current) _find.ShowResult(n, a); };
         c.AudioChanged += (_, _) => { if (!IsDisposed) _strip.Invalidate(); };
         c.StateChanged += (_, _) => { if (IsDisposed) return; SetLabel(p); if (c == Current) UpdateChrome(); };
-        if (!audio.IsDefault) c.SetAudio(audio.Volume, audio.Muted, "woke sleeping tab");
+        if (!audio.IsDefault) c.SetAudioState(audio, "woke sleeping tab");
         p.Tag = c;
         p.Controls.Add(c.View);
         SetLabel(p);
@@ -1422,10 +1632,13 @@ sealed class MainForm : Form
 
     void ShowVolume(CefTab tab, BrowserPage page)
     {
-        Diag.Log("audio", "volume dialog opened for tab " + (HostPatterns.HostOf(tab.Url) is var h && h.Length > 0 ? h : "(no page)") + " (" + tab.Audio.Describe() + ")");
-        using var f = new VolumeForm(HostPatterns.HostOf(tab.Url), tab.Audio.Copy(), (v, m, how) => { if (!tab.View.IsDisposed) tab.SetAudio(v, m, how); });
+        Diag.Log("audio", "audio/speed/loop dialog opened for tab " + (HostPatterns.HostOf(tab.Url) is var h && h.Length > 0 ? h : "(no page)") + " (" + tab.Audio.Describe() + ")");
+        using var f = new VolumeForm(HostPatterns.HostOf(tab.Url), tab.Audio.Copy(),
+            (st, how) => { if (!tab.View.IsDisposed) tab.SetAudioState(st, how); },
+            () => tab.View.IsDisposed ? Task.FromResult<double?>(null) : tab.GetActiveMediaTimeAsync());
         f.ShowDialog(this);
         _strip.Invalidate();
+        UpdateMediaButton();
     }
 
     void ShowTabMenu(BrowserPage tp, Point screen)
@@ -1445,9 +1658,23 @@ sealed class MainForm : Form
         if (t is CefTab at)
         {
             A(at.Audio.Muted ? "Unmute tab" : "Mute tab", () => at.SetAudio(at.Audio.Volume, !at.Audio.Muted, "tab menu"));
-            A("Volume... (" + at.Audio.Volume + "%)", () => ShowVolume(at, tp));
+            A("Audio, speed & A\u2013B loop... (" + at.Audio.Describe() + ")", () => ShowVolume(at, tp));
+            var spMenu = new ToolStripMenuItem("Playback speed (" + TabAudio.FormatRate(at.Audio.Rate) + ")");
+            foreach (var r in new[] { 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0 })
+            {
+                var rate = r;
+                var si = new ToolStripMenuItem(TabAudio.FormatRate(rate)) { Checked = Math.Abs(at.Audio.Rate - rate) < 0.01 };
+                si.Click += (_, _) => BeginInvoke(new Action(() => { var st = at.Audio.Copy(); st.Rate = rate; at.SetAudioState(st, "tab menu speed"); }));
+                spMenu.DropDownItems.Add(si);
+            }
+            m.Items.Add(spMenu);
         }
-        else A("Volume & mute (not in IE mode)", () => { }, false);
+        else A("Audio, speed & A\u2013B loop (not in IE mode)", () => { }, false);
+        if (t.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || t.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            bool hp = AppState.HomePins.ContainsUrl(t.Url);
+            A(hp ? "Unpin from Home screen" : "Pin to Home screen", () => ToggleHomePin(t.Url, t.Title));
+        }
         A("Hide tab (keeps running)", () => HideTab(tp));
         if (t.IsIeMode) A("Switch to normal mode", () => SwitchEngine(tp, false));
         else if (t.IsPrivate || _isPrivateWindow) A("Switch to IE mode (not in private tabs)", () => { }, false);

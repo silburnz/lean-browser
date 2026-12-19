@@ -45,6 +45,8 @@ static class Program
         Theme.Init();
         Application.SetCompatibleTextRenderingDefault(false);
 
+        if (!SingleInstance.AcquireOrForward(args, out var singleInstance)) return 0;
+
         try { CefSetup.Initialize(); Diag.EngineStarted(); }
         catch (Exception ex)
         {
@@ -63,9 +65,12 @@ static class Program
         var first = new MainForm(isPrivate: args.Contains("--private"));
         if (startUrls.Count > 0) foreach (var u in startUrls) first.OpenTab(u);
         else first.RestoreSessionOrHome();
+        singleInstance!.StartServer((isPriv, urls) => MainForm.HandleHandoff(isPriv, urls));
         Application.Run(new MultiWindowContext(first));
+        singleInstance.Dispose();
 
         AppState.SaveHistory();
+        DownloadManager.ClearPrivateOnExit();
 #if !STANDARD
         JobAlertService.Stop();
 #endif

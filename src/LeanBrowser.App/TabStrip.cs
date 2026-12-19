@@ -32,6 +32,9 @@ sealed class TabStrip : Control
     public Func<BrowserPage, TabLook> Look = _ => new TabLook("", false, false, false);
 
     public event Action<BrowserPage>? SelectRequested, CloseRequested, DuplicateRequested;
+    public event Action<BrowserPage, int>? ReorderRequested;
+    public event Action<BrowserPage, Point>? TearOffRequested;
+    BrowserPage? _dragPage; Point _dragStart; bool _dragging; int _dragInsertIdx = -1; bool _dragOutside;
     public event Action<BrowserPage, Point>? MenuRequested;
     public event Action? NewTabRequested;
     public event Action<Point>? HiddenMenuRequested, MoreMenuRequested;
@@ -140,6 +143,18 @@ sealed class TabStrip : Control
                 TextRenderer.DrawText(g, "\u00d7", Font, cr, fore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
         }
+        if (_dragging && !_dragOutside && _dragInsertIdx >= 0 && _layout.Count > 0)
+        {
+            int xLine = _dragInsertIdx < _layout.Count ? _layout[_dragInsertIdx].r.Left : _layout[_layout.Count - 1].r.Right;
+            if (_dragPage != null)
+            {
+                int fromIdx = Pages.IndexOf(_dragPage);
+                if (fromIdx >= 0 && _dragInsertIdx > fromIdx && _dragInsertIdx < _layout.Count)
+                    xLine = _layout[_dragInsertIdx].r.Right;
+            }
+            using var bDrop = new SolidBrush(p.Accent);
+            g.FillRectangle(bDrop, Math.Max(2, xLine - 1), 4, 3, Height - 6);
+        }
         Button(g, _plus, "+", _hoverPart == "plus");
         if (_moreBtn != Rectangle.Empty) Button(g, _moreBtn, "\u2304", _hoverPart == "more");
         if (_hiddenBtn != Rectangle.Empty) Button(g, _hiddenBtn, "Hidden (" + HiddenCount + ")", _hoverPart == "hidden");
@@ -203,9 +218,49 @@ sealed class TabStrip : Control
         return (-1, "");
     }
 
+    /// <summary>Computes the clamped drop index for a client point on this tab strip (used for both in-strip reorder and cross-window re-attach).</summary>
+    public int DropIndexAt(Point clientPt, bool isPinned, int fromIndex = -1)
+    {
+        int pinnedCount = Pages.Count(p => p.Pinned);
+        int raw = _layout.Count;
+        for (int k = 0; k < _layout.Count; k++)
+        {
+            var r = _layout[k].r;
+            if (clientPt.X < r.Left + r.Width / 2) { raw = k; break; }
+            if (clientPt.X <= r.Right) { raw = k; break; }
+        }
+        if (fromIndex >= 0) return LeanBrowser.Core.TabDragRules.ClampDropIndex(fromIndex, raw, isPinned, pinnedCount, Pages.Count);
+        int min = isPinned ? 0 : pinnedCount;
+        int max = isPinned ? pinnedCount : Pages.Count;
+        return Math.Max(min, Math.Min(max, raw));
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_dragPage != null && (e.Button & MouseButtons.Left) != 0)
+        {
+            if (!_dragging && (Math.Abs(e.X - _dragStart.X) >= LeanBrowser.Core.TabDragRules.DragStartThresholdPx || Math.Abs(e.Y - _dragStart.Y) >= LeanBrowser.Core.TabDragRules.DragStartThresholdPx))
+            {
+                _dragging = true;
+                Capture = true;
+                _tip.Hide(this);
+            }
+            if (_dragging)
+            {
+                bool outside = LeanBrowser.Core.TabDragRules.IsOutsideStrip(e.Y, Height);
+                int fromIdx = Pages.IndexOf(_dragPage);
+                int ins = outside || fromIdx < 0 ? -1 : DropIndexAt(e.Location, _dragPage.Pinned, fromIdx);
+                if (outside != _dragOutside || ins != _dragInsertIdx)
+                {
+                    _dragOutside = outside;
+                    _dragInsertIdx = ins;
+                    Cursor = outside ? Cursors.Hand : Cursors.SizeWE;
+                    Invalidate();
+                }
+                return;
+            }
+        }
         var (i, part) = HitTest(e.Location);
         if (i != _hover || part != _hoverPart) { _hover = i; _hoverPart = part; Invalidate(); }
         var tip = i >= 0 ? _layout[i].page.Tip : part == "plus" ? "New tab (Ctrl+T)" : part == "more" ? "All tabs" : part == "hidden" ? "Hidden tabs keep running; pick one to show it again" : "";
@@ -213,18 +268,43 @@ sealed class TabStrip : Control
         if (tip != _tipShown) { _tipShown = tip; if (tip.Length == 0) _tip.Hide(this); else _tip.Show(tip, this, e.X + 12, Height + 2, 4000); }
     }
 
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = -1; _hoverPart = ""; _tipShown = ""; _tip.Hide(this); Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!_dragging) { _hover = -1; _hoverPart = ""; _tipShown = ""; _tip.Hide(this); Invalidate(); } }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
         var (i, part) = HitTest(e.Location);
-        if (e.Button == MouseButtons.Left && i >= 0 && part == "tab") SelectRequested?.Invoke(_layout[i].page);
+        if (e.Button == MouseButtons.Left && i >= 0 && part == "tab")
+        {
+            _dragPage = _layout[i].page;
+            _dragStart = e.Location;
+            _dragging = false;
+            _dragOutside = false;
+            _dragInsertIdx = -1;
+            SelectRequested?.Invoke(_dragPage);
+        }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_dragPage != null)
+        {
+            var dp = _dragPage;
+            bool wasDragging = _dragging;
+            bool wasOutside = _dragOutside;
+            int targetIdx = _dragInsertIdx;
+            _dragPage = null; _dragging = false; _dragOutside = false; _dragInsertIdx = -1;
+            if (Capture) Capture = false;
+            Cursor = Cursors.Default;
+            Invalidate();
+            if (wasDragging)
+            {
+                if (wasOutside) TearOffRequested?.Invoke(dp, PointToScreen(e.Location));
+                else if (targetIdx >= 0 && targetIdx != Pages.IndexOf(dp)) ReorderRequested?.Invoke(dp, targetIdx);
+                return;
+            }
+        }
         var (i, part) = HitTest(e.Location);
         var screen = PointToScreen(e.Location);
         if (i >= 0)

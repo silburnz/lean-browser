@@ -14,6 +14,8 @@ static class AppState
     public static History History = History.Parse(AppPaths.ReadText(AppPaths.History));
     public static Visits Visits = Visits.Parse(AppPaths.ReadText(AppPaths.Visits));
     public static ClosedTabs Closed = ClosedTabs.Parse(AppPaths.ReadText(AppPaths.ClosedTabs));
+    public static HomePins HomePins = HomePins.Parse(AppPaths.ReadText(AppPaths.HomePins));
+    public static MostUsedBlocklist MostUsedBlocked = MostUsedBlocklist.Parse(AppPaths.ReadText(AppPaths.MostUsedBlocked));
     public static event EventHandler? ZoomChanged;
     public static readonly List<MainForm> Windows = new();
     public static readonly HttpClient Http;
@@ -40,6 +42,8 @@ static class AppState
     static DateTime _lastVisitSave;
     public static void SaveVisits() { _lastVisitSave = DateTime.Now; AppPaths.WriteText(AppPaths.Visits, Visits.Serialize()); }
     public static void SaveClosed() => AppPaths.WriteText(AppPaths.ClosedTabs, Closed.Serialize());
+    public static void SaveHomePins() => AppPaths.WriteText(AppPaths.HomePins, HomePins.Serialize());
+    public static void SaveMostUsedBlocked() => AppPaths.WriteText(AppPaths.MostUsedBlocked, MostUsedBlocked.Serialize());
     public static void SaveHistory() { _lastHistorySave = DateTime.Now; AppPaths.WriteText(AppPaths.History, History.Serialize()); }
 
     public static string SearchEngine { get => Settings.Get("search.engine", "duckduckgo"); set { Settings.Set("search.engine", value); SaveSettings(); } }
@@ -51,6 +55,7 @@ static class AppState
     public static int DefaultZoom { get => Scaling.Clamp(Settings.GetInt("zoom.default", 100)); set { Settings.Set("zoom.default", Scaling.Clamp(value).ToString()); SaveSettings(); ZoomChanged?.Invoke(null, EventArgs.Empty); } }
     public static bool RestoreSession { get => Settings.GetBool("session.restore", true); set { Settings.Set("session.restore", value); SaveSettings(); } }
     public static bool ShowNewTabPage { get => Settings.GetBool("ntp.enabled", true); set { Settings.Set("ntp.enabled", value); SaveSettings(); } }
+    public static bool ShowMostUsed { get => Settings.GetBool("ntp.showMostUsed", true); set { Settings.Set("ntp.showMostUsed", value); SaveSettings(); } }
     public static bool BookmarksBar { get => Settings.GetBool("bm.bar", true); set { Settings.Set("bm.bar", value); SaveSettings(); } }
     public static bool PageScriptsEnabled { get => Settings.GetBool("tm.enabled", true); set { Settings.Set("tm.enabled", value); SaveSettings(); } }
     /// <summary>Minutes an idle background tab waits before sleeping (freeing its renderer RAM). 0 = off.</summary>

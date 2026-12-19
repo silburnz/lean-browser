@@ -68,7 +68,8 @@ sealed class CefTab : IBrowserTab
     static int _nextId;
     public readonly string Id = "t" + Interlocked.Increment(ref _nextId);
     readonly ChromiumWebBrowser _web;
-    readonly MainForm _owner;
+    MainForm _owner;
+    public void RebindOwner(MainForm newOwner) => _owner = newOwner;
     volatile string _url;
     string _title = "";
     public int BlockedCount;
@@ -292,7 +293,7 @@ sealed class CefTab : IBrowserTab
             }, null, 2500, System.Threading.Timeout.Infinite);
             lock (_diagTimers) { if (_diagTimers.Count > 20) { _diagTimers[0].Dispose(); _diagTimers.RemoveAt(0); } _diagTimers.Add(t); }
         };
-        _web.DownloadHandler = CefSharp.Fluent.DownloadHandler.AskUser();
+        _web.DownloadHandler = DownloadManager.CreateHandler(isPrivate);
         _web.JavascriptMessageReceived += OnJsMessage;
         _web.AddressChanged += (_, e) => { _url = e.Address; UI(Changed); };
         _web.TitleChanged += (_, e) => { _title = e.Title ?? ""; UI(() => { if (!IsPrivate) AppState.AddHistory(_url, _title); Changed(); }); };
@@ -326,12 +327,52 @@ sealed class CefTab : IBrowserTab
     /// tab plays (including sound the page script can't reach).</summary>
     public void SetAudio(int volume, bool muted, string how)
     {
-        int bv = Audio.Volume; bool bm = Audio.Muted;
-        Audio.Volume = volume; Audio.Muted = muted;
+        var next = Audio.Copy();
+        next.Volume = volume; next.Muted = muted;
+        SetAudioState(next, how);
+    }
+
+    public void SetAudioState(TabAudio state, string how)
+    {
+        var before = Audio.Describe();
+        Audio.Volume = state.Volume;
+        Audio.Muted = state.Muted;
+        Audio.Rate = state.Rate;
+        Audio.SetLoop(state.LoopA, state.LoopB, state.LoopEnabled);
         ApplyAudio();
-        if (bv != Audio.Volume || bm != Audio.Muted)
-            Diag.Log("audio", "tab " + AudioLabel() + ": " + (bm ? "muted" : bv + "%") + " -> " + (Audio.Muted ? "muted (volume " + Audio.Volume + "%)" : Audio.Volume + "%") + " (" + how + ")");
+        var after = Audio.Describe();
+        if (before != after)
+            Diag.Log("audio", "tab " + AudioLabel() + ": " + before + " -> " + after + " (" + how + ")");
         UI(() => { AudioChanged?.Invoke(this, EventArgs.Empty); Changed(); });
+    }
+
+    public async Task<double?> GetActiveMediaTimeAsync()
+    {
+        try
+        {
+            if (!_web.IsBrowserInitialized || _web.IsDisposed) return null;
+            var b = _web.GetBrowser();
+            if (b == null) return null;
+            double? fallback = null;
+            foreach (var f in b.GetAllFrames())
+            {
+                if (!f.IsValid) continue;
+                try
+                {
+                    var res = await f.EvaluateScriptAsync("(function(){try{return window.__lbAudio&&window.__lbAudio.currentTime?window.__lbAudio.currentTime():null;}catch(e){return null;}})()");
+                    if (res.Success && res.Result is IDictionary<string, object> d && d.TryGetValue("t", out var tv) && tv != null)
+                    {
+                        double t = Convert.ToDouble(tv, System.Globalization.CultureInfo.InvariantCulture);
+                        bool pl = d.TryGetValue("playing", out var pv) && pv is bool pb && pb;
+                        if (pl) return t;
+                        if (!fallback.HasValue) fallback = t;
+                    }
+                }
+                catch { }
+            }
+            return fallback;
+        }
+        catch { return null; }
     }
 
     public void ApplyAudio()
@@ -359,6 +400,45 @@ sealed class CefTab : IBrowserTab
     internal void InjectAudio(IFrame frame)
     {
         try { frame.ExecuteJavaScriptAsync(TabAudio.Script(Inject.Resource("inject/tab-audio.js"), Audio)); } catch { }
+    }
+
+    void OnNewTabMessage(Dictionary<string, object> m)
+    {
+        string S(string k) => m.TryGetValue(k, out var v) && v != null ? v.ToString() ?? "" : "";
+        int I(string k) => m.TryGetValue(k, out var v) && v != null ? Convert.ToInt32(v) : -1;
+        var act = S("action");
+        bool changed = false;
+        switch (act)
+        {
+            case "add-pin":
+                if (AppState.HomePins.Add(S("title"), S("url"))) { AppState.SaveHomePins(); Diag.Log("settings", "added Home pin: " + S("url")); changed = true; }
+                break;
+            case "edit-pin":
+                if (AppState.HomePins.Update(I("index"), S("title"), S("url"))) { AppState.SaveHomePins(); Diag.Log("settings", "edited Home pin #" + I("index")); changed = true; }
+                break;
+            case "remove-pin":
+                if (AppState.HomePins.Remove(I("index"))) { AppState.SaveHomePins(); Diag.Log("settings", "removed Home pin #" + I("index")); changed = true; }
+                break;
+            case "move-pin":
+                if (AppState.HomePins.Move(I("from"), I("to"))) { AppState.SaveHomePins(); Diag.Log("settings", "reordered Home pin " + I("from") + " -> " + I("to")); changed = true; }
+                break;
+            case "toggle-most-used":
+                bool show = m.TryGetValue("show", out var sv) && sv is bool sb && sb;
+                AppState.ShowMostUsed = show;
+                Diag.Log("settings", "Home Most used " + (show ? "shown" : "hidden"));
+                changed = true;
+                break;
+            case "hide-most-used-site":
+                var site = S("site");
+                if (AppState.MostUsedBlocked.Add(site)) { AppState.SaveMostUsedBlocked(); Diag.Log("settings", "permanently hid Most used site: " + site); changed = true; }
+                break;
+            case "clear-most-used-blocklist":
+                AppState.MostUsedBlocked.Clear(); AppState.SaveMostUsedBlocked();
+                Diag.Log("settings", "restored hidden Most used sites");
+                changed = true;
+                break;
+        }
+        if (changed) _owner.ReloadAllNewTabs();
     }
 
     void OnAudioMessage(IFrame? frame, Dictionary<string, object> m)
@@ -531,6 +611,11 @@ sealed class CefTab : IBrowserTab
         if ((string)kind == "audio")
         {
             try { OnAudioMessage(frame, m); } catch { }
+            return;
+        }
+        if ((string)kind == "ntp")
+        {
+            try { if (NewTabPage.IsNewTab(frame?.Url ?? _url)) UI(() => OnNewTabMessage(m)); } catch { }
             return;
         }
         if ((string)kind == "zoom")

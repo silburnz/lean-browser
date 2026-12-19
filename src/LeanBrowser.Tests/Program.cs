@@ -649,5 +649,102 @@ Console.WriteLine("\nStandard edition contains no Totalmobile code");
     }
 }
 
+
+Console.WriteLine("\n0.6.2: playback speed (0.25x-5x) and A-B video loop");
+{
+    var a = new TabAudio();
+    Check(a.Rate == 1.0 && a.IsDefault && !a.HasValidLoop, "defaults to 1x speed and no loop");
+    a.Rate = 5.0;
+    Check(a.Rate == 5.0 && !a.IsDefault && a.ToJson().Contains("\"r\":5") && a.Describe().Contains("speed 5x"), "5x speed sets rate, JSON and Describe");
+    a.Rate = 99.0; Check(a.Rate == 5.0, "speed clamped at 5x max");
+    a.Rate = 0.05; Check(a.Rate == 0.25, "speed clamped at 0.25x min");
+    Check(TabAudio.ParseRate("2.5x") == 2.5 && TabAudio.ParseRate(" 5 ") == 5.0 && TabAudio.ParseRate("bad") == null, "ParseRate handles x suffix and invalid");
+    Check(TabAudio.ParseTimestamp("0:05") == 5.0 && TabAudio.ParseTimestamp("1:23.5") == 83.5 && TabAudio.ParseTimestamp("1:01:01") == 3661.0 && TabAudio.ParseTimestamp("9") == 9.0 && TabAudio.ParseTimestamp("bad") == null, "ParseTimestamp parses s, m:ss, m:ss.s, h:mm:ss");
+    Check(TabAudio.FormatTimestamp(5) == "0:05" && TabAudio.FormatTimestamp(83.5) == "1:23.5" && TabAudio.FormatTimestamp(3661) == "1:01:01", "FormatTimestamp formats cleanly");
+    a.SetLoop(9, 5, true);
+    Check(a.LoopA == 5 && a.LoopB == 9 && a.HasValidLoop, "SetLoop auto-swaps reversed A/B and enables");
+    var json = a.ToJson();
+    Check(json.Contains("\"la\":5") && json.Contains("\"lb\":9") && json.Contains("\"le\":true"), "ToJson carries A-B loop state");
+    Check(a.Describe().Contains("loop 0:05-0:09"), "Describe includes A-B loop");
+    var copy = a.Copy();
+    Check(copy.Rate == a.Rate && copy.LoopA == 5 && copy.LoopB == 9 && copy.HasValidLoop, "Copy preserves speed and A-B loop");
+    a.ClearLoop(); a.Rate = 1.0;
+    Check(!a.HasValidLoop && a.IsDefault && !a.ToJson().Contains("\"r\":") && !a.ToJson().Contains("\"le\":"), "clearing loop and resetting speed restores default state");
+    string? js = null;
+    for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && js == null; d = d.Parent)
+    { foreach (var p in new[] { Path.Combine(d.FullName, "src", "LeanBrowser.App", "inject", "tab-audio.js") }) if (js == null && File.Exists(p)) js = p; }
+    if (js != null)
+    {
+        var t = File.ReadAllText(js);
+        Check(t.Contains("playbackRate") && t.Contains("ratechange") && t.Contains("timeupdate") && t.Contains("currentTime"), "tab-audio.js hooks playbackRate, ratechange, timeupdate, and currentTime");
+    }
+}
+
+Console.WriteLine("\n0.6.2: tab drag reorder & tear-off rules");
+{
+    // 2 pinned (0, 1), 3 normal (2, 3, 4) -> total 5
+    Check(TabDragRules.ClampDropIndex(0, 4, true, 2, 5) == 1, "pinned tab cannot drag past pinned group");
+    Check(TabDragRules.ClampDropIndex(1, 0, true, 2, 5) == 0, "pinned tab reorders within pinned group");
+    Check(TabDragRules.ClampDropIndex(3, 0, false, 2, 5) == 2, "normal tab cannot drag into pinned group");
+    Check(TabDragRules.ClampDropIndex(2, 4, false, 2, 5) == 4, "normal tab reorders to end of strip");
+    Check(!TabDragRules.IsOutsideStrip(15, 34) && TabDragRules.IsOutsideStrip(-35, 34) && TabDragRules.IsOutsideStrip(70, 34), "vertical tear-off threshold works");
+}
+
+Console.WriteLine("\n0.6.2: downloads store & privacy");
+{
+    var ds = new DownloadStore();
+    ds.Upsert(new DownloadRecord { Id = "1", FileName = "report.pdf", FullPath = @"C:\Downloads\report.pdf", Url = "https://example.com/report.pdf", ReceivedBytes = 500, TotalBytes = 1000, State = DownloadState.InProgress, StartedTicks = 100, IsPrivate = false });
+    ds.Upsert(new DownloadRecord { Id = "2", FileName = "secret.zip", FullPath = @"C:\Downloads\secret.zip", Url = "", ReceivedBytes = 2048, TotalBytes = 2048, State = DownloadState.Completed, StartedTicks = 200, IsPrivate = true });
+    ds.Upsert(new DownloadRecord { Id = "3", FileName = "setup.exe", FullPath = @"C:\Downloads\setup.exe", Url = "https://example.com/setup.exe", ReceivedBytes = 1048576, TotalBytes = 1048576, State = DownloadState.Completed, StartedTicks = 300, IsPrivate = false });
+    Check(ds.ActiveCount == 1, "ActiveCount counts only InProgress");
+    var ser = ds.Serialize();
+    Check(!ser.Contains("secret.zip") && !ser.Contains("report.pdf") && ser.Contains("setup.exe"), "Serialize skips private and in-progress downloads");
+    var parsed = DownloadStore.Parse(ser);
+    Check(parsed.Items.Count == 1 && parsed.Items[0].FileName == "setup.exe" && parsed.Items[0].State == DownloadState.Completed, "DownloadStore round-trips completed non-private entries");
+    Check(ds.ClearCompleted() == 2 && ds.Items.Count == 1 && ds.Items[0].Id == "1", "ClearCompleted keeps active downloads");
+    Check(DownloadStore.FormatBytes(1536) == "1.5 KB" && DownloadStore.FormatBytes(2097152) == "2 MB", "FormatBytes formats KB/MB");
+}
+
+Console.WriteLine("\n0.6.2: single-instance Mutex & NamedPipe protocol");
+{
+    var mStd = SingleInstanceProtocol.MutexName(true, "Neil");
+    var mTot = SingleInstanceProtocol.MutexName(false, "Neil");
+    Check(mStd != mTot && mStd.StartsWith("Local\\LeanBrowser-Standard-") && mTot.StartsWith("Local\\LeanBrowser-Total-"), "MutexName is per-edition and per-user");
+    Check(SingleInstanceProtocol.Encode(Array.Empty<string>()) == "new-window", "no args encodes as new-window");
+    Check(SingleInstanceProtocol.Encode(new[] { "--private" }) == "new-private-window", "--private encodes as new-private-window");
+    var enc = SingleInstanceProtocol.Encode(new[] { "https://example.com", "--private", "https://bbc.co.uk" });
+    var dec = SingleInstanceProtocol.Decode(enc);
+    Check(dec.IsPrivate && dec.Urls.Count == 2 && dec.Urls[0] == "https://example.com" && dec.Urls[1] == "https://bbc.co.uk", "Encode/Decode preserves private flag and URLs");
+    var decNew = SingleInstanceProtocol.Decode("new-window");
+    Check(!decNew.IsPrivate && decNew.Urls.Count == 0, "new-window decodes to normal empty URL list");
+}
+
+Console.WriteLine("\n0.6.2: Home pins, Most-used blocklist & granular History deletion");
+{
+    var pins = new HomePins();
+    Check(pins.Add("YouTube", "youtube.com") && pins.Items[0].Url == "https://youtube.com", "HomePins normalizes URL and adds");
+    Check(!pins.Add("Dup", "https://youtube.com"), "HomePins rejects duplicate URL");
+    Check(pins.Add("BBC", "https://bbc.co.uk") && pins.Add("GitHub", "https://github.com"), "adds multiple pins");
+    Check(pins.Move(2, 0) && pins.Items[0].Title == "GitHub", "Move reorders pins");
+    Check(pins.Update(0, "GH", "https://github.com/explore") && pins.Items[0].Title == "GH", "Update edits pin");
+    var p2 = HomePins.Parse(pins.Serialize());
+    Check(p2.Items.Count == 3 && p2.Items[0].Title == "GH" && p2.ContainsUrl("https://bbc.co.uk"), "HomePins round-trips via Serialize/Parse");
+    Check(p2.RemoveByUrl("https://bbc.co.uk") && p2.Items.Count == 2, "RemoveByUrl unpins cleanly");
+
+    var blk = new MostUsedBlocklist();
+    Check(blk.Add("https://www.reddit.com/r/all") && blk.IsBlocked("reddit.com") && blk.IsBlocked("https://reddit.com/x"), "MostUsedBlocklist normalizes host/URL");
+    var blk2 = MostUsedBlocklist.Parse(blk.Serialize());
+    Check(blk2.IsBlocked("www.reddit.com") && !blk2.IsBlocked("bbc.co.uk"), "MostUsedBlocklist round-trips");
+
+    var hist = new History();
+    var now = DateTime.Now;
+    hist.Add("https://www.example.com/a", "A", now);
+    hist.Add("https://example.com/b", "B", now.AddSeconds(1));
+    hist.Add("https://other.org/c", "C", now.AddSeconds(2));
+    Check(hist.RemoveUrl("https://example.com/b") && hist.Items.Count == 2, "History.RemoveUrl deletes one entry");
+    hist.Add("https://www.example.com/d", "D", now.AddSeconds(3));
+    Check(hist.RemoveDomain("example.com") == 2 && hist.Items.Count == 1 && hist.Items[0].Url == "https://other.org/c", "History.RemoveDomain deletes all entries for domain");
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

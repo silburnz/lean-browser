@@ -53,6 +53,19 @@ public sealed class History
         _items.Insert(0, new Entry(url, Clean(title), when.Ticks));
         if (_items.Count > Cap) _items.RemoveRange(Cap, _items.Count - Cap);
     }
+
+    public bool RemoveUrl(string url) => _items.RemoveAll(e => string.Equals(e.Url, url, StringComparison.OrdinalIgnoreCase)) > 0;
+
+    /// <summary>Removes every history entry belonging to the given domain or URL's site key (host without www.).</summary>
+    public int RemoveDomain(string domainOrUrl)
+    {
+        var target = SiteKey.Of(domainOrUrl ?? "");
+        if (target.Length == 0) target = (domainOrUrl ?? "").Trim().ToLowerInvariant();
+        if (target.StartsWith("www.", StringComparison.Ordinal)) target = target.Substring(4);
+        if (target.Length == 0) return 0;
+        return _items.RemoveAll(e => string.Equals(SiteKey.Of(e.Url), target, StringComparison.OrdinalIgnoreCase));
+    }
+
     public void Clear() => _items.Clear();
     static string Clean(string s) => (s ?? "").Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ').Trim();
     public string Serialize() => string.Join("\n", _items.Select(e => e.Ticks + "\t" + e.Url + "\t" + e.Title));
