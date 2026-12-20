@@ -623,6 +623,8 @@ sealed class MainForm : Form
         Keys.Control | Keys.P, Keys.Control | Keys.H, Keys.Control | Keys.J, Keys.Control | Keys.Tab, Keys.Control | Keys.Shift | Keys.Tab,
         Keys.Control | Keys.Oemplus, Keys.Control | Keys.Shift | Keys.Oemplus, Keys.Control | Keys.Add, Keys.Control | Keys.OemMinus, Keys.Control | Keys.Subtract,
         Keys.Control | Keys.D0, Keys.Control | Keys.NumPad0,
+        // 0.6.3 A-B loop hotkeys: Alt+[ set A, Alt+] set B, Alt+\ toggle/clear (UK and US layouts)
+        Keys.Alt | Keys.OemOpenBrackets, Keys.Alt | Keys.OemCloseBrackets, Keys.Alt | Keys.OemPipe, Keys.Alt | Keys.OemBackslash,
     };
     public static bool IsShortcut(Keys k) => Shortcuts.Contains(k);
 
@@ -652,6 +654,9 @@ sealed class MainForm : Form
             case Keys.Control | Keys.Oemplus: case Keys.Control | Keys.Shift | Keys.Oemplus: case Keys.Control | Keys.Add: ZoomCurrent(1, "Ctrl +"); break;
             case Keys.Control | Keys.OemMinus: case Keys.Control | Keys.Subtract: ZoomCurrent(-1, "Ctrl -"); break;
             case Keys.Control | Keys.D0: case Keys.Control | Keys.NumPad0: ZoomCurrent(0, "Ctrl 0"); break;
+            case Keys.Alt | Keys.OemOpenBrackets: LoopHotkey("a", "hotkey Alt+["); break;
+            case Keys.Alt | Keys.OemCloseBrackets: LoopHotkey("b", "hotkey Alt+]"); break;
+            case Keys.Alt | Keys.OemPipe: case Keys.Alt | Keys.OemBackslash: LoopHotkey("x", "hotkey Alt+\\"); break;
         }
     }
 
@@ -1630,13 +1635,38 @@ sealed class MainForm : Form
         return sb.ToString().TrimEnd();
     }
 
+    /// <summary>0.6.3: A-B loop hotkeys for the current tab.</summary>
+    void LoopHotkey(string action, string how)
+    {
+        if (Current is not CefTab t) { Diag.Log("audio", how + " ignored: A-B loop isn't available in this tab", DiagLevel.Warn); return; }
+        _ = t.LoopHotkeyAsync(action, how);
+    }
+
+    VolumeForm? _openVolume;
+    CefTab? _openVolumeTab;
+
     void ShowVolume(CefTab tab, BrowserPage page)
     {
         Diag.Log("audio", "audio/speed/loop dialog opened for tab " + (HostPatterns.HostOf(tab.Url) is var h && h.Length > 0 ? h : "(no page)") + " (" + tab.Audio.Describe() + ")");
         using var f = new VolumeForm(HostPatterns.HostOf(tab.Url), tab.Audio.Copy(),
             (st, how) => { if (!tab.View.IsDisposed) tab.SetAudioState(st, how); },
             () => tab.View.IsDisposed ? Task.FromResult<double?>(null) : tab.GetActiveMediaTimeAsync());
-        f.ShowDialog(this);
+        // 0.6.3: keep the dialog in sync with loop changes made on the YouTube player bar or with the hotkeys
+        EventHandler onLoop = (_, _) => { if (!f.IsDisposed && !tab.View.IsDisposed) f.SyncLoopFromTab(tab.Audio); };
+        tab.AudioChanged += onLoop;
+        _openVolume = f; _openVolumeTab = tab;
+        f.KeyPreview = true;
+        f.KeyDown += (_, e) =>
+        {
+            if (!e.Alt || e.Control) return;
+            string? act = e.KeyCode == Keys.OemOpenBrackets ? "a" : e.KeyCode == Keys.OemCloseBrackets ? "b"
+                : e.KeyCode is Keys.OemPipe or Keys.OemBackslash ? "x" : null;
+            if (act == null || tab.View.IsDisposed) return;
+            e.Handled = true; e.SuppressKeyPress = true;
+            _ = tab.LoopHotkeyAsync(act, "hotkey Alt+" + (act == "a" ? "[" : act == "b" ? "]" : "\\") + " (Audio dialog)");
+        };
+        try { f.ShowDialog(this); }
+        finally { tab.AudioChanged -= onLoop; _openVolume = null; _openVolumeTab = null; }
         _strip.Invalidate();
         UpdateMediaButton();
     }

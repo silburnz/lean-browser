@@ -295,7 +295,7 @@ sealed class CefTab : IBrowserTab
         };
         _web.DownloadHandler = DownloadManager.CreateHandler(isPrivate);
         _web.JavascriptMessageReceived += OnJsMessage;
-        _web.AddressChanged += (_, e) => { _url = e.Address; UI(Changed); };
+        _web.AddressChanged += (_, e) => { _url = e.Address; OnAudioAddressChanged(e.Address); UI(Changed); };
         _web.TitleChanged += (_, e) => { _title = e.Title ?? ""; UI(() => { if (!IsPrivate) AppState.AddHistory(_url, _title); Changed(); }); };
         _web.LoadingStateChanged += (_, e) =>
         {
@@ -339,6 +339,7 @@ sealed class CefTab : IBrowserTab
         Audio.Muted = state.Muted;
         Audio.Rate = state.Rate;
         Audio.SetLoop(state.LoopA, state.LoopB, state.LoopEnabled);
+        Audio.Rev++;
         ApplyAudio();
         var after = Audio.Describe();
         if (before != after)
@@ -392,6 +393,114 @@ sealed class CefTab : IBrowserTab
                 // the full script installs itself once (and applies the state if it is already there), so strict sites get it on first change
                 f.ExecuteJavaScriptAsync(Inject.Bridge(full));
             }
+        }
+        catch { }
+    }
+
+    // ----- 0.6.3: seamless A-B loop, inline YouTube A/B/x buttons, hotkeys -----
+    string? _ytKey;
+
+    /// <summary>Loop state changed in the page (YouTube player-bar A / B / x buttons, or the video changed).</summary>
+    void OnLoopMessage(Dictionary<string, object> m)
+    {
+        double? Num(string k)
+        {
+            if (!m.TryGetValue(k, out var v) || v == null) return null;
+            try { var d = Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture); return double.IsNaN(d) || double.IsInfinity(d) || d < 0 ? null : Math.Round(d, 2); } catch { return null; }
+        }
+        var action = m.TryGetValue("action", out var a) ? a?.ToString() ?? "" : "";
+        int rev = 0;
+        try { if (m.TryGetValue("rev", out var rv) && rv != null) rev = Convert.ToInt32(rv, System.Globalization.CultureInfo.InvariantCulture); } catch { }
+        double? la = Num("la"), lb = Num("lb");
+        bool le = m.TryGetValue("le", out var lv) && lv is bool lbv && lbv;
+        UI(() =>
+        {
+            if (_web.IsDisposed) return;
+            if (rev < Audio.Rev) { Diag.Log("audio", "tab " + AudioLabel() + ": ignored an out-of-date loop change from the page (" + action + ")"); return; }
+            var before = Audio.Describe();
+            Audio.LoopA = la; Audio.LoopB = lb;
+            Audio.LoopEnabled = le && la.HasValue && lb.HasValue && lb.Value > la.Value;
+            Audio.Rev++;
+            ApplyAudio(); // other frames of this tab (embeds) follow the same loop state
+            var src = action switch
+            {
+                "a" => "YouTube player A button",
+                "b" => "YouTube player B button",
+                "x" => "YouTube player x button",
+                "video-changed" => "YouTube video changed, loop cleared",
+                _ => "page (" + action + ")",
+            };
+            Diag.Log("audio", "tab " + AudioLabel() + ": " + before + " -> " + Audio.Describe() + " (" + src + ")");
+            AudioChanged?.Invoke(this, EventArgs.Empty);
+            Changed();
+        });
+    }
+
+    /// <summary>A / B / toggle hotkeys (Alt+[ , Alt+] , Alt+\): acts on the frame with the playing video, then mirrors
+    /// the resulting loop state into this tab (toolbar badge, Audio dialog, diagnostics).</summary>
+    public async Task LoopHotkeyAsync(string action, string how)
+    {
+        try
+        {
+            if (!_web.IsBrowserInitialized || _web.IsDisposed) return;
+            var b = _web.GetBrowser();
+            if (b == null) return;
+            var js = "(function(){try{if(!window.__lbAudio)return null;if(window.__lbAudio.act)window.__lbAudio.act(" + Json.Serialize(action) + ",true);var s=window.__lbAudio.state();var c=window.__lbAudio.currentTime();s.hasMedia=!!c;s.mediaPlaying=!!(c&&c.playing);return s;}catch(e){return null;}})()";
+            Dictionary<string, object>? best = null;
+            foreach (var f in b.GetAllFrames())
+            {
+                if (!f.IsValid) continue;
+                try
+                {
+                    var res = await f.EvaluateScriptAsync(js, timeout: TimeSpan.FromSeconds(2));
+                    if (!res.Success || res.Result is not IDictionary<string, object> d) continue;
+                    var st = d.ToDictionary(kv => kv.Key, kv => kv.Value);
+                    if (!(st.TryGetValue("hasMedia", out var hm) && hm is bool hb && hb)) continue;
+                    bool playing = st.TryGetValue("mediaPlaying", out var mp) && mp is bool pb && pb;
+                    if (playing) { best = st; break; }
+                    best ??= st;
+                }
+                catch { }
+            }
+            if (_web.IsDisposed) return;
+            if (best == null) { Diag.Log("audio", "tab " + AudioLabel() + ": " + how + " ignored, no video/audio in this tab", DiagLevel.Warn); return; }
+            double? Num(string k)
+            {
+                if (!best.TryGetValue(k, out var v) || v == null) return null;
+                try { var d = Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture); return double.IsNaN(d) || d < 0 ? null : Math.Round(d, 2); } catch { return null; }
+            }
+            var before = Audio.Describe();
+            Audio.LoopA = Num("la"); Audio.LoopB = Num("lb");
+            Audio.LoopEnabled = best.TryGetValue("le", out var le) && le is bool leb && leb && Audio.LoopA.HasValue && Audio.LoopB.HasValue && Audio.LoopB > Audio.LoopA;
+            Audio.Rev++;
+            ApplyAudio();
+            Diag.Log("audio", "tab " + AudioLabel() + ": " + before + " -> " + Audio.Describe() + " (" + how + ")");
+            AudioChanged?.Invoke(this, EventArgs.Empty);
+            Changed();
+        }
+        catch (Exception ex) { Diag.Log("audio", "loop hotkey failed: " + ex.Message, DiagLevel.Warn); }
+    }
+
+    /// <summary>Clears the A-B loop when a YouTube tab moves to a different video (address change / SPA navigation).</summary>
+    void OnAudioAddressChanged(string? address)
+    {
+        try
+        {
+            var key = TabAudio.YouTubeVideoKey(address);
+            var prev = _ytKey;
+            _ytKey = key;
+            if (prev == null || key == null || prev == key || !Audio.HasLoopPoints) return;
+            UI(() =>
+            {
+                if (_web.IsDisposed || !Audio.HasLoopPoints) return;
+                var before = Audio.Describe();
+                Audio.ClearLoop();
+                Audio.Rev++;
+                ApplyAudio();
+                Diag.Log("audio", "tab " + AudioLabel() + ": " + before + " -> " + Audio.Describe() + " (YouTube video changed, loop cleared)");
+                AudioChanged?.Invoke(this, EventArgs.Empty);
+                Changed();
+            });
         }
         catch { }
     }
@@ -611,6 +720,11 @@ sealed class CefTab : IBrowserTab
         if ((string)kind == "audio")
         {
             try { OnAudioMessage(frame, m); } catch { }
+            return;
+        }
+        if ((string)kind == "abloop")
+        {
+            try { OnLoopMessage(m); } catch { }
             return;
         }
         if ((string)kind == "ntp")

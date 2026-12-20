@@ -746,5 +746,56 @@ Console.WriteLine("\n0.6.2: Home pins, Most-used blocklist & granular History de
     Check(hist.RemoveDomain("example.com") == 2 && hist.Items.Count == 1 && hist.Items[0].Url == "https://other.org/c", "History.RemoveDomain deletes all entries for domain");
 }
 
+Console.WriteLine("\n0.6.3: seamless A-B loop, inline YouTube A/B/x controls, hotkeys");
+{
+    var a = new TabAudio();
+    Check(a.ApplyLoopAction("a", 5.184) && a.LoopA == 5.18 && a.LoopB == null && !a.LoopEnabled, "inline/hotkey A sets A only (loop not yet on)");
+    Check(a.ApplyLoopAction("b", 9.0) && a.LoopB == 9.0 && a.HasValidLoop, "inline/hotkey B after A sets B and turns the loop on");
+    Check(!a.ApplyLoopAction("b", 3.0) && a.LoopB == 9.0 && a.HasValidLoop, "B before A is ignored");
+    Check(a.ApplyLoopAction("x", null) && !a.LoopEnabled && a.LoopA == 5.18 && a.LoopB == 9.0, "x pauses an active loop but keeps A and B");
+    var paused = a.ToJson();
+    Check(paused.Contains("\"la\":5.18") && paused.Contains("\"lb\":9") && !paused.Contains("\"le\""), "paused loop still sends A and B to the page (buttons/highlight), without le");
+    Check(a.ApplyLoopAction("x", null) && a.HasValidLoop, "x again resumes a paused loop");
+    Check(a.ApplyLoopAction("a", 9.5) && a.LoopA == 9.5 && a.LoopB == null && !a.LoopEnabled, "moving A past B drops the old B");
+    Check(a.ApplyLoopAction("clear", null) && !a.HasLoopPoints && !a.LoopEnabled, "clear removes A and B");
+    Check(!a.ApplyLoopAction("a", null) && !a.ApplyLoopAction("zzz", 1), "A without a video time, or an unknown action, changes nothing");
+    a.Rev = 7;
+    Check(a.ToJson().Contains("\"rev\":7") && a.Copy().Rev == 7 && new TabAudio().ToJson() == "{\"v\":1,\"m\":false}", "state revision is sent to the page and copied; default JSON unchanged");
+
+    Check(TabAudio.YouTubeVideoKey("https://www.youtube.com/watch?v=abc123&t=5s") == "v:abc123", "YouTube watch URL -> video key");
+    Check(TabAudio.YouTubeVideoKey("https://www.youtube.com/watch?v=abc123") != TabAudio.YouTubeVideoKey("https://www.youtube.com/watch?v=zzz999"), "different YouTube videos have different keys");
+    Check(TabAudio.YouTubeVideoKey("https://www.youtube.com/watch?v=abc123&list=PL1") == TabAudio.YouTubeVideoKey("https://www.youtube.com/watch?v=abc123"), "same video in a playlist keeps its key");
+    Check(TabAudio.YouTubeVideoKey("https://www.youtube.com/shorts/sh0rt") == "shorts:sh0rt" && TabAudio.YouTubeVideoKey("https://youtu.be/abc123") == "v:abc123"
+          && TabAudio.YouTubeVideoKey("https://www.youtube-nocookie.com/embed/abc123") == "embed:abc123", "Shorts, youtu.be and embed URLs -> video keys");
+    Check(TabAudio.YouTubeVideoKey("https://www.youtube.com/") == "p:/" && TabAudio.YouTubeVideoKey("https://example.com/watch?v=abc") == null && TabAudio.YouTubeVideoKey(null) == null, "YouTube home has a key; non-YouTube pages have none");
+
+    string? js = null, appDir = null;
+    for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && js == null; d = d.Parent)
+    { var p2 = Path.Combine(d.FullName, "src", "LeanBrowser.App", "inject", "tab-audio.js"); if (File.Exists(p2)) { js = p2; appDir = Path.Combine(d.FullName, "src", "LeanBrowser.App"); } }
+    if (js == null) Console.WriteLine("  skip 0.6.3 page script checks (tab-audio.js not found)");
+    else
+    {
+        var t = File.ReadAllText(js);
+        Check(t.Contains("requestAnimationFrame") && t.Contains("cancelAnimationFrame") && t.Contains("visibilitychange") && !t.Contains("loopTimer"), "loop engine uses requestAnimationFrame (no 120 ms interval) and stops when hidden");
+        Check(t.Contains("loopB - lead(el)") && t.Contains("guardUntil"), "loop jumps just before B with a double-seek guard");
+        Check(t.Contains("lb-ab-group") && t.Contains(".ytp-right-controls") && t.Contains("lb-ab-range") && t.Contains("lb-ab-tick"), "inline YouTube A/B/x buttons and scrub-bar range highlight present");
+        Check(t.Contains("yt-navigate-finish") && t.Contains("video-changed") && t.Contains("kind: 'abloop'"), "YouTube SPA video change clears the loop and posts loop changes to the browser");
+        Check(!t.Contains("animation") && !t.Contains("@keyframes") && !t.Contains("transition"), "inline controls are static (no flashing/pulsing animation)");
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("node", "--check \"" + js + "\"") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
+            using var pr = System.Diagnostics.Process.Start(psi)!;
+            var err = pr.StandardError.ReadToEnd(); pr.WaitForExit(20000);
+            Check(pr.ExitCode == 0, "node --check tab-audio.js passes" + (pr.ExitCode == 0 ? "" : ": " + err.Trim()));
+        }
+        catch (Exception ex) { Console.WriteLine("  skip node --check (" + ex.Message + ")"); }
+        var main = File.ReadAllText(Path.Combine(appDir!, "MainForm.cs"));
+        Check(main.Contains("Keys.Alt | Keys.OemOpenBrackets") && main.Contains("Keys.Alt | Keys.OemCloseBrackets") && main.Contains("LoopHotkey(\"x\""), "Alt+[ / Alt+] / Alt+\\ loop hotkeys registered");
+        var cef = File.ReadAllText(Path.Combine(appDir!, "CefTab.cs"));
+        Check(cef.Contains("\"abloop\"") && cef.Contains("LoopHotkeyAsync") && cef.Contains("OnAudioAddressChanged"), "browser handles page loop messages, hotkeys and YouTube video changes");
+        Check(File.ReadAllText(Path.Combine(appDir!, "VolumeForm.cs")).Contains("Alt+[ set A, Alt+] set B"), "Audio dialog shows the loop hotkey hint");
+    }
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

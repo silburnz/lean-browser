@@ -19,6 +19,8 @@ public sealed class TabAudio
     public double? LoopA { get; set; }
     public double? LoopB { get; set; }
     public bool LoopEnabled { get; set; }
+    /// <summary>0.6.3: state revision sent to the page script, so a state that arrives late never undoes a newer one.</summary>
+    public int Rev { get; set; }
 
     public bool HasValidLoop => LoopEnabled && LoopA.HasValue && LoopB.HasValue && LoopB.Value > LoopA.Value;
 
@@ -134,6 +136,59 @@ public sealed class TabAudio
         return _volume < 100 ? 2 : 1;
     }
 
+    /// <summary>True when A or B is set (even if the loop is paused).</summary>
+    public bool HasLoopPoints => LoopA.HasValue || LoopB.HasValue;
+
+    /// <summary>0.6.3 hotkeys / inline buttons: applies an action taken at playback time <paramref name="now"/>.
+    /// "a" sets A (drops B if B is no longer after A), "b" sets B (ignored unless after A), "x" pauses an active loop or
+    /// resumes a paused one (clears when there is no valid pair), "clear" removes A and B. The loop turns on as soon as A &lt; B.</summary>
+    public bool ApplyLoopAction(string action, double? now)
+    {
+        switch (action)
+        {
+            case "a":
+                if (!now.HasValue) return false;
+                LoopA = Math.Round(Math.Max(0, now.Value), 2);
+                if (LoopB.HasValue && LoopB.Value <= LoopA.Value) LoopB = null;
+                LoopEnabled = LoopA.HasValue && LoopB.HasValue && LoopB.Value > LoopA.Value;
+                return true;
+            case "b":
+                if (!now.HasValue) return false;
+                var b = Math.Round(Math.Max(0, now.Value), 2);
+                if (LoopA.HasValue && b <= LoopA.Value) return false;
+                LoopB = b;
+                LoopEnabled = LoopA.HasValue && LoopB.Value > LoopA.Value;
+                return true;
+            case "x":
+                if (LoopEnabled) { LoopEnabled = false; return true; }
+                if (LoopA.HasValue && LoopB.HasValue && LoopB.Value > LoopA.Value) { LoopEnabled = true; return true; }
+                if (!HasLoopPoints) return false;
+                ClearLoop(); return true;
+            case "clear":
+            case "video-changed":
+                if (!HasLoopPoints && !LoopEnabled) return false;
+                ClearLoop(); return true;
+        }
+        return false;
+    }
+
+    /// <summary>Identifies the page/video a tab shows, so a loop set for one YouTube video can be cleared when the tab
+    /// moves to another video (YouTube is a single-page app). Null for non-YouTube pages (loops persist there).</summary>
+    public static string? YouTubeVideoKey(string? url)
+    {
+        if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out var u)) return null;
+        var h = u.Host.ToLowerInvariant();
+        bool yt = h == "youtube.com" || h.EndsWith(".youtube.com", StringComparison.Ordinal) || h == "youtu.be" || h.EndsWith(".youtu.be", StringComparison.Ordinal)
+                  || h == "youtube-nocookie.com" || h.EndsWith(".youtube-nocookie.com", StringComparison.Ordinal);
+        if (!yt) return null;
+        var parts = u.AbsolutePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+        if (h == "youtu.be" || h.EndsWith(".youtu.be", StringComparison.Ordinal)) return parts.Length > 0 ? "v:" + parts[0] : "p:/";
+        foreach (var q in u.Query.TrimStart('?').Split('&'))
+            if (q.StartsWith("v=", StringComparison.Ordinal) && q.Length > 2) return "v:" + Uri.UnescapeDataString(q.Substring(2));
+        if (parts.Length >= 2 && (parts[0] == "shorts" || parts[0] == "embed" || parts[0] == "live" || parts[0] == "v")) return parts[0] + ":" + parts[1];
+        return "p:" + u.AbsolutePath;
+    }
+
     public string Describe()
     {
         var sb = new StringBuilder();
@@ -143,9 +198,10 @@ public sealed class TabAudio
         return sb.ToString();
     }
 
-    public TabAudio Copy() => new TabAudio { Volume = _volume, Muted = Muted, Rate = _rate, LoopA = LoopA, LoopB = LoopB, LoopEnabled = LoopEnabled };
+    public TabAudio Copy() => new TabAudio { Volume = _volume, Muted = Muted, Rate = _rate, LoopA = LoopA, LoopB = LoopB, LoopEnabled = LoopEnabled, Rev = Rev };
 
-    /// <summary>The tab's state as JSON for the page script.</summary>
+    /// <summary>The tab's state as JSON for the page script. 0.6.3: A and/or B are sent even while the loop is off/paused,
+    /// so the YouTube player-bar buttons and scrub highlight show them; "le" is only true for a valid, enabled loop.</summary>
     public string ToJson()
     {
         var sb = new StringBuilder();
@@ -153,13 +209,14 @@ public sealed class TabAudio
           .Append(",\"m\":").Append(Muted ? "true" : "false");
         if (Math.Abs(_rate - DefaultRate) >= 0.001)
             sb.Append(",\"r\":").Append(_rate.ToString("0.##", CultureInfo.InvariantCulture));
-        if (HasValidLoop)
-            sb.Append(",\"la\":").Append(LoopA!.Value.ToString("0.##", CultureInfo.InvariantCulture))
-              .Append(",\"lb\":").Append(LoopB!.Value.ToString("0.##", CultureInfo.InvariantCulture))
-              .Append(",\"le\":true");
+        if (LoopA.HasValue) sb.Append(",\"la\":").Append(LoopA.Value.ToString("0.##", CultureInfo.InvariantCulture));
+        if (LoopB.HasValue) sb.Append(",\"lb\":").Append(LoopB.Value.ToString("0.##", CultureInfo.InvariantCulture));
+        if (HasValidLoop) sb.Append(",\"le\":true");
+        if (Rev > 0) sb.Append(",\"rev\":").Append(Rev.ToString(CultureInfo.InvariantCulture));
         sb.Append('}');
         return sb.ToString();
     }
+
 
     /// <summary>Builds the page script for one frame: the template with its state placeholder filled in.</summary>
     public static string Script(string template, TabAudio state) => template.Replace("__LB_AUDIO__", state.ToJson());

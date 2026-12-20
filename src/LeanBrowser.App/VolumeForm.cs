@@ -101,6 +101,7 @@ sealed class VolumeForm : Form
         {
             AutoSize = true, MaximumSize = new Size(430, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 6, 3, 6),
             Text = "Applies to HTML5 audio/video across frames in this tab for this session only. Type timestamps like 0:05 or 1:23, or click Set A / Set B while the video plays."
+                + "\nShortcuts: Alt+[ set A, Alt+] set B, Alt+\\ toggle/clear the loop. On YouTube you can also use the A, B and x buttons on the player bar."
         });
 
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
@@ -202,6 +203,16 @@ sealed class VolumeForm : Form
             _loopStatus.Text = "Loop off (A=" + (TabAudio.FormatTimestamp(_state.LoopA) is var fa && fa.Length > 0 ? fa : "-") + ", B=" + (TabAudio.FormatTimestamp(_state.LoopB) is var fb && fb.Length > 0 ? fb : "-") + ")";
         else
             _loopStatus.Text = "Loop off";
+    }
+
+    /// <summary>0.6.3: the tab's loop changed elsewhere (YouTube player-bar buttons or hotkeys): show the new A/B/loop state.</summary>
+    public void SyncLoopFromTab(TabAudio tab)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { try { BeginInvoke(new Action(() => SyncLoopFromTab(tab))); } catch { } return; }
+        if (_state.LoopA == tab.LoopA && _state.LoopB == tab.LoopB && _state.LoopEnabled == tab.LoopEnabled) return;
+        _state.LoopA = tab.LoopA; _state.LoopB = tab.LoopB; _state.LoopEnabled = tab.LoopEnabled;
+        SyncFromState();
     }
 
     void Commit(string how) => _apply(_state.Copy(), how);

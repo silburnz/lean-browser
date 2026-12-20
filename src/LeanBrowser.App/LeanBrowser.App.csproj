@@ -15,7 +15,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>LeanBrowser</AssemblyName>
     <RootNamespace>LeanBrowser.App</RootNamespace>
-    <Version>0.6.2</Version>
+    <Version>0.6.3</Version>
     <BuildStamp Condition="'$(BuildStamp)' == ''">$([System.DateTime]::Now.ToString('yyyyMMdd-HHmm'))</BuildStamp>
     <BuildTime Condition="'$(BuildTime)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd HH:mm')) UK</BuildTime>
     <ApplicationIcon>lean-browser.ico</ApplicationIcon>
